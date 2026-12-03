@@ -1,18 +1,19 @@
 # Lazy Translate: Plan
 
-A personal web app: upload an English `.m4a` recording, get the English transcript and a Vietnamese translation, and download both.
+A personal web app: upload an English `.m4a` recording or record in the browser, get the English transcript and a Vietnamese translation, and download both.
 
 ## 1. Scope
 
 **In the first version**
 - Upload one `.m4a` file, up to 200 MB and 2 hours
+- Or record in the browser, best for up to about 20 minutes
 - Optional key terms (names, technical words) to improve accuracy
 - English transcript with timestamps
 - Vietnamese translation, aligned to the transcript
 - Download as `.txt` and `.srt`
 - Private access, for one user
 
-**Not in the first version:** saved history, recording in the browser, speaker names, live transcription, other languages.
+**Not in the first version:** saved history, speaker names, live transcription, other languages.
 
 ## 2. Key decisions
 
@@ -29,7 +30,7 @@ If the Vietnamese isn't good enough, switch translation to a Gemini Flash model.
 ## 3. How it works
 
 ```text
-Browser ── upload .m4a ──> Streamlit app (app.py)
+Browser ── .m4a or recording ──> Streamlit app (app.py)
                               │
                               ├─ 1. audio.py       ffmpeg: convert and split
                               ├─ 2. transcribe.py  Groq Whisper: English segments
@@ -133,6 +134,7 @@ One page, usable on a phone.
 │ Lazy Translate                               │
 │ English audio to English + Vietnamese text   │
 │                                              │
+│ [ Upload a file ] [ Record ]                 │
 │ [ Drop an .m4a file here, or browse ]        │
 │ ▶ audio player                               │
 │ Key terms (optional): [ latent space, ... ]  │
@@ -161,6 +163,7 @@ One page, usable on a phone.
 - Streamlit reruns the script on every click. Keep results in `st.session_state`, keyed by a hash of the file, so switching tabs or downloading never repeats API calls.
 - Save each finished chunk and batch there too, so a retry continues where it stopped.
 - Use `st.file_uploader(type=["m4a"])`, `st.audio`, `st.progress`, `st.tabs` and `st.download_button`. No custom CSS or JavaScript.
+- Record with `st.audio_input` (16 kHz WAV, about 2 MB per minute). The audio is only sent when recording stops, so closing the page early loses it. Offer the recording as a download, since nothing is stored.
 
 ## 6. Deployment and privacy
 

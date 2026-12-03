@@ -15,7 +15,9 @@ APP = str(Path(__file__).parent.parent / "app.py")
 
 
 class Upload(io.BytesIO):
-    file_id, name = "file-1", "talk.m4a"
+    def __init__(self, data, file_id="file-1", name="talk.m4a"):
+        super().__init__(data)
+        self.file_id, self.name = file_id, name
 
 
 @pytest.fixture
@@ -39,6 +41,8 @@ def page(monkeypatch):
         yield
 
     monkeypatch.setattr(st, "file_uploader", lambda *a, **k: Upload(b"audio"))
+    monkeypatch.setattr(st, "audio_input",
+                        lambda *a, **k: Upload(b"voice", "file-2", "audio.wav"))
     monkeypatch.setattr(st, "audio", lambda *a, **k: None)
     monkeypatch.setattr(core.audio, "prepare",
                         lambda source, workdir: [Chunk(source, 0.0), Chunk(source, 600.0)])
@@ -50,14 +54,23 @@ def page(monkeypatch):
     return at.run()
 
 
+def start_button(page):
+    return next(b for b in page.button
+                if b.label in ("Transcribe and translate", "Continue", "Retry translation"))
+
+
+def has_results(page):
+    return "Side by side" in [t.label for t in page.tabs]
+
+
 def labels(page):
     return [b.label for b in page.button]
 
 
 def test_full_flow_and_no_repeat_calls(page):
-    page.button[0].click().run()
+    start_button(page).click().run()
     assert not page.exception and not page.error
-    assert [t.label for t in page.tabs] == ["Side by side", "English", "Vietnamese"]
+    assert has_results(page)
     assert "Transcribe and translate" not in labels(page)
     page.run()
     assert page.calls == {"transcribe": 2, "translate": 1}
@@ -65,20 +78,37 @@ def test_full_flow_and_no_repeat_calls(page):
 
 def test_retry_translation_keeps_the_transcript(page):
     page.calls["fail_translate"] = 1
-    page.button[0].click().run()
+    start_button(page).click().run()
     assert "usage limit" in page.error[0].value
-    assert page.tabs  # finished results stay visible
-    assert page.button[0].label == "Retry translation" and not page.button[0].disabled
-    page.button[0].click().run()
+    assert has_results(page)  # finished results stay visible
+    assert start_button(page).label == "Retry translation" and not start_button(page).disabled
+    start_button(page).click().run()
     assert not page.error
     assert page.calls["transcribe"] == 2
 
 
 def test_continue_skips_finished_parts(page):
     page.calls["fail_transcribe"] = 2
-    page.button[0].click().run()
+    start_button(page).click().run()
     assert page.error[0].value == "Network problem."
-    assert page.button[0].label == "Continue"
-    page.button[0].click().run()
-    assert not page.error and page.tabs
+    assert start_button(page).label == "Continue"
+    start_button(page).click().run()
+    assert not page.error and has_results(page)
     assert page.calls["transcribe"] == 3  # part 1 once, part 2 twice
+
+
+def test_recording_and_upload_keep_separate_results(page):
+    start_button(page).click().run()
+    assert page.calls["transcribe"] == 2
+
+    page.session_state["source"] = "Record"
+    page.run()
+    assert not has_results(page)
+    start_button(page).click().run()
+    assert not page.exception and not page.error and has_results(page)
+    assert page.calls["transcribe"] == 4
+
+    page.session_state["source"] = "Upload a file"
+    page.run()
+    assert has_results(page)
+    assert page.calls["transcribe"] == 4

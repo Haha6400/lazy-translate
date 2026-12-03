@@ -86,4 +86,4 @@ def _run(*command: str) -> subprocess.CompletedProcess:
     except FileNotFoundError:
         raise AppError("ffmpeg is not installed on this computer or server.") from None
     except subprocess.CalledProcessError:
-        raise AppError("This file can't be read. It may be damaged or not a real .m4a file.") from None
+        raise AppError("This file can't be read. It may be damaged or in an unsupported format.") from None

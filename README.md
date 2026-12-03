@@ -1,6 +1,6 @@
 # Lazy Translate
 
-Upload an English `.m4a` recording and get the English transcript and a Vietnamese translation, as text or subtitles.
+Upload an English `.m4a` file, or record in the browser, and get the English transcript and a Vietnamese translation, as text or subtitles.
 
 ## Run locally
 

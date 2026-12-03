@@ -30,12 +30,12 @@ class Job:
         return bool(self.segments) and not self.untranslated
 
 
-def get_job(upload, terms: str) -> Job:
+def get_job(audio, terms: str) -> Job:
     hashes = st.session_state.setdefault("hashes", {})
-    if upload.file_id not in hashes:
-        hashes[upload.file_id] = hashlib.sha256(upload.getbuffer()).hexdigest()
+    if audio.file_id not in hashes:
+        hashes[audio.file_id] = hashlib.sha256(audio.getbuffer()).hexdigest()
     jobs = st.session_state.setdefault("jobs", {})
-    return jobs.setdefault((hashes[upload.file_id], terms), Job())
+    return jobs.setdefault((hashes[audio.file_id], terms), Job())
 
 
 def api_key() -> str:
@@ -45,14 +45,14 @@ def api_key() -> str:
         raise AppError("GROQ_API_KEY is missing from the app's secrets.") from None
 
 
-def run(job: Job, upload, terms: str, results) -> None:
+def run(job: Job, audio, terms: str, results) -> None:
     client = make_client(api_key())
     progress = st.progress(0.0, "Preparing the audio…")
 
     if not job.segments:
         with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp) / "input.m4a"
-            source.write_bytes(upload.getbuffer())
+            source = Path(tmp) / "input"  # ffmpeg detects the format itself
+            source.write_bytes(audio.getbuffer())
             chunks = prepare(source, Path(tmp))
             for i, chunk in enumerate(chunks):
                 if i in job.chunks:
@@ -123,6 +123,27 @@ def show_results(segments: list[Segment], name: str) -> None:
             show_one_language(segments, language)
 
 
+def choose_audio(running: bool):
+    """Return the audio from the open tab, and a name for its downloads."""
+    # Both tabs are always drawn, because Streamlit forgets inputs that aren't.
+    upload_tab, record_tab = st.tabs(["Upload a file", "Record"], key="source", on_change="rerun")
+    with upload_tab:
+        upload = st.file_uploader("Recording (.m4a, up to 200 MB and 2 hours)", type=["m4a"],
+                                  key="upload", disabled=running)
+        if upload:
+            st.audio(upload, format="audio/mp4")
+    with record_tab:
+        recording = st.audio_input("Record in English", key="recording", disabled=running)
+        st.caption("Best for up to 20 minutes. Keep this page open and your screen on: "
+                   "the recording is only sent when you stop.")
+        if recording:
+            st.download_button("Download recording (.wav)", recording, "recording.wav",
+                               "audio/wav", on_click="ignore")
+    if record_tab.open:
+        return recording, "recording"
+    return upload, Path(upload.name).stem if upload else ""
+
+
 def start() -> None:
     st.session_state.running = True
 
@@ -133,19 +154,17 @@ def main() -> None:
     st.write("Turn an English recording into English and Vietnamese text.")
 
     running = st.session_state.get("running", False)
-    upload = st.file_uploader("Recording (.m4a, up to 200 MB and 2 hours)", type=["m4a"],
-                              key="upload", disabled=running)
-    if not upload:
+    audio, name = choose_audio(running)
+    if not audio:
         st.session_state.running = False
         return
-    st.audio(upload, format="audio/mp4")
     terms = st.text_input(
         "Key terms (optional)", key="terms", max_chars=400, disabled=running,
         placeholder="machine learning, neural network, Ada Lovelace",
         help="Names and technical words from the recording. They help it spell them correctly. "
              "Only list words that are really spoken.",
     ).strip()
-    job = get_job(upload, terms)
+    job = get_job(audio, terms)
 
     if not job.done:
         label = ("Retry translation" if job.segments
@@ -158,7 +177,7 @@ def main() -> None:
         job.error = ""
         try:
             with status:
-                run(job, upload, terms, results)
+                run(job, audio, terms, results)
         except AppError as error:
             job.error = str(error)
         finally:  # also when the page is interrupted, so the button comes back
@@ -169,7 +188,7 @@ def main() -> None:
         status.error(job.error)
     if job.segments:
         with results.container():
-            show_results(job.segments, Path(upload.name).stem)
+            show_results(job.segments, name)
 
 
 main()
