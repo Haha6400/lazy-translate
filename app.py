@@ -52,6 +52,35 @@ def secret(name: str) -> str:
         return ""
 
 
+def user_id() -> str:
+    """A permanent id for the signed-in account, or "" when sign-in isn't set up.
+
+    Emails can change or be reassigned, so the provider's own id is used instead.
+    """
+    if not secret("auth") or not st.user.is_logged_in:
+        return ""
+    return f"{st.user['iss']}|{st.user['sub']}"
+
+
+def is_allowed() -> bool:
+    """Check the optional ALLOWED_EMAILS list. Without one, any account may sign in."""
+    # In TOML, a line placed below [auth] becomes part of it, so look there too.
+    allowed = secret("ALLOWED_EMAILS") or secret("auth").get("ALLOWED_EMAILS")
+    if not allowed:
+        return True
+    if isinstance(allowed, str):
+        allowed = allowed.split(",")
+    email = str(st.user.get("email") or "").lower()
+    return st.user.get("email_verified") is True and email in [a.strip().lower() for a in allowed]
+
+
+def show_account(running: bool) -> None:
+    with st.container(horizontal=True, horizontal_alignment="right",
+                      vertical_alignment="center", key="account"):
+        st.caption(plain(str(st.user.get("email") or "Signed in")), width="content")
+        st.button("Sign out", key="sign_out", on_click=st.logout, type="tertiary", disabled=running)
+
+
 def run(job: Job, audio, terms: str, results) -> None:
     if not secret("GROQ_API_KEY"):
         raise AppError("GROQ_API_KEY is missing from the app's secrets.")
@@ -133,7 +162,7 @@ def show_results(segments: list[Segment], name: str, key: str) -> None:
             show_one_language(segments, language)
 
 
-def show_hero(running: bool) -> None:
+def show_hero() -> None:
     st.html("""
         <div class="hero">
           <div class="eyebrow">Lazy Translate</div>
@@ -142,6 +171,17 @@ def show_hero(running: bool) -> None:
           and the Vietnamese translation side by side, ready to download.</p>
         </div>
     """)
+
+
+def show_sign_in() -> None:
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        st.button("Sign in with Google", key="sign_in", on_click=st.login)
+    st.html("""
+        <div class="hero"><div class="facts"><span>Only you can see what you save</span></div></div>
+    """)
+
+
+def show_picker(running: bool) -> None:
     with st.container(horizontal=True, horizontal_alignment="center", key="picker"):
         st.button("Upload a file", key="pick_upload", on_click=pick, args=("upload",),
                   disabled=running)
@@ -193,7 +233,7 @@ def save(job: Job, default_name: str) -> None:
     name = st.session_state[f"name-{job.id}"].strip() or default_name
     job.save_error = ""
     try:
-        storage.save(secret("DATABASE_URL"), job.id, name, job.segments)
+        storage.save(secret("DATABASE_URL"), user_id(), job.id, name, job.segments)
     except AppError as error:
         job.save_error = str(error)
     else:
@@ -202,8 +242,8 @@ def save(job: Job, default_name: str) -> None:
 
 
 def show_save(job: Job, default_name: str) -> None:
-    if not secret("DATABASE_URL"):
-        st.caption("To save transcripts here, add DATABASE_URL to the app's secrets.")
+    if not secret("DATABASE_URL") or not user_id():
+        st.caption("To save transcripts here, set up sign-in and DATABASE_URL in the app's secrets.")
         return
     if job.saved == job.untranslated:
         st.markdown(f"Saved as **{plain(job.saved_name)}**")
@@ -218,13 +258,13 @@ def show_save(job: Job, default_name: str) -> None:
 
 def show_history(running: bool) -> None:
     url = secret("DATABASE_URL")
-    if not url:
+    if not url or not user_id():
         return
     with st.container(key="history_card"):
         st.html('<div class="card-label">Saved transcripts</div>')
         try:
             if "history" not in st.session_state:
-                st.session_state.history = storage.list_saved(url)
+                st.session_state.history = storage.list_saved(url, user_id())
         except AppError as error:
             st.error(str(error))
             st.button("Try again", key="history_retry", disabled=running)
@@ -252,13 +292,13 @@ def timezone() -> ZoneInfo:
 def open_saved(item: storage.Saved) -> None:
     url = secret("DATABASE_URL")
     try:
-        segments = storage.load(url, item.id)
+        segments = storage.load(url, user_id(), item.id)
         st.markdown(f"**{plain(item.name)}**")
         show_results(segments, item.name, key="saved")
         with st.popover("Delete"):
             st.write("This can't be undone.")
             if st.button("Delete permanently", key="delete"):
-                storage.delete(url, item.id)
+                storage.delete(url, user_id(), item.id)
                 for job in st.session_state.get("jobs", {}).values():
                     if job.id == item.id:
                         job.saved = None  # so it can be saved again
@@ -272,7 +312,17 @@ def main() -> None:
     st.set_page_config(page_title="Lazy Translate", page_icon="🎧")
     st.html(Path(__file__).parent / "style.css")
     running = st.session_state.get("running", False)
-    show_hero(running)
+    if secret("auth"):
+        if not user_id():
+            show_hero()
+            show_sign_in()
+            return
+        show_account(running)
+        if not is_allowed():
+            st.error("This account doesn't have access to the app.")
+            return
+    show_hero()
+    show_picker(running)
     translator = st.container()
     show_history(running)  # drawn first, so it stays visible during a long translation
     with translator:

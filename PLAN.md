@@ -12,7 +12,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 - Vietnamese translation, aligned to the transcript
 - Download as `.txt` and `.srt`
 - Save transcripts with their translations, then open or delete them later
-- Private access, for one user
+- Sign-in with Google; each account has its own saved transcripts
 
 **Not in the first version:** speaker names, live transcription, other languages.
 
@@ -24,6 +24,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 | Hosting | Streamlit Community Cloud, deployed from GitHub | Free, and redeploys on every push. GitHub Pages can't work alone: it only serves static files, so it can't run Python or hide an API key |
 | Speech to text | Groq API, `whisper-large-v3` | Made fewer mistakes than the faster `turbo` version on a real recording. Running Whisper on Streamlit's shared, memory-limited servers would be slow and could crash |
 | Translation | Groq API, `openai/gpt-oss-120b` | Same account and key as transcription. Quality is checked in phase 1 before anything is built on it |
+| Sign-in | Google, through Streamlit's `st.login` | No passwords to store. It comes before uploading, because signing in reloads the page |
 | Storage | Neon (free Postgres), only when the user clicks **Save** | Streamlit Cloud's disk can be wiped at any time. Neon wakes by itself after being idle. Only text is stored, never audio |
 
 If the Vietnamese isn't good enough, switch translation to a Gemini Flash model. Only `translate.py` and one secret change. On Gemini's free tier, Google may use submitted content to improve its products.
@@ -113,7 +114,8 @@ class Segment:
 - UTF-8 throughout, so Vietnamese accents display correctly
 
 ### 4.5 `storage.py`: saved transcripts
-- One table, `transcripts`: `id`, `name`, `duration`, `segments` (JSON) and `created_at`. The app creates it if missing.
+- One table, `transcripts`: `id`, `user_id`, `name`, `duration`, `segments` (JSON, English and Vietnamese) and `created_at`. The app creates or upgrades it.
+- `user_id` is the sign-in provider's permanent account id, not the email. Every query filters by it.
 - Saving the same transcript again replaces it, so a retry never makes duplicates.
 - If the database is unreachable, transcribing and downloading still work.
 
@@ -183,7 +185,7 @@ One page, usable on a phone.
 - The free plan allows one private app at a time.
 - The app sleeps after 12 hours without visits; opening it wakes it after a short wait.
 - Audio goes to Streamlit's server and to Groq. By default, Groq says it doesn't retain inference data, with some exceptions. Don't upload recordings you aren't allowed to share with these services.
-- Saved transcripts have no separate login: anyone who can open the app can read and delete them. Keep the app private.
+- Each account can only list, open, replace or delete its own transcripts. `ALLOWED_EMAILS` limits who can use the app at all.
 - The app never logs audio, transcripts or keys.
 
 ## 7. Build phases

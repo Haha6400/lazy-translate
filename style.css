@@ -35,10 +35,10 @@
   border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 600;
 }
 [data-testid="stButton"] button p, [data-testid="stDownloadButton"] button p { font-weight: 600; }
-.st-key-pick_upload button, .st-key-go button {
+.st-key-pick_upload button, .st-key-go button, .st-key-sign_in button {
   background: var(--ink); border: 1px solid var(--ink); color: #fff;
 }
-.st-key-pick_upload button:hover, .st-key-go button:hover {
+.st-key-pick_upload button:hover, .st-key-go button:hover, .st-key-sign_in button:hover {
   background: #2b3547; border-color: #2b3547; color: #fff;
 }
 .st-key-pick_record button { background: #fff; border: 1px solid var(--ink); color: var(--ink); }
@@ -49,6 +49,8 @@
 .st-key-pick_upload button:disabled, .st-key-pick_record button:disabled, .st-key-go button:disabled {
   opacity: 0.45;
 }
+
+.st-key-account a { color: inherit; text-decoration: none; pointer-events: none; }
 
 /* Cards */
 .st-key-input_card, .st-key-history_card, .st-key-result_card:has([data-testid="stTable"]) {

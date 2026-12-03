@@ -18,7 +18,26 @@ GROQ_API_KEY = "your-key"
 DATABASE_URL = "postgresql://..."   # optional, for saving transcripts
 ```
 
-To save transcripts, create a free [Neon](https://neon.com) project, click **Connect** and copy the connection string. The app creates its own table. Without `DATABASE_URL`, everything else still works.
+To save transcripts, create a free [Neon](https://neon.com) project, click **Connect** and copy the connection string. The app creates its own table. Saving also needs sign-in, below. Without them, everything else still works.
+
+### Sign-in with Google
+
+Each account sees only its own saved transcripts.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/clients), create a project and an OAuth client of type **Web application**.
+2. Add these **Authorized redirect URIs**: `http://localhost:8501/oauth2callback` and `https://YOUR-APP.streamlit.app/oauth2callback`.
+3. Add this to the secrets. Keep `[auth]` last, because in TOML every line below it belongs to it.
+
+```toml
+ALLOWED_EMAILS = ["you@gmail.com"]   # who may use the app; without it, any Google account can
+
+[auth]
+redirect_uri = "http://localhost:8501/oauth2callback"   # online: your streamlit.app address
+cookie_secret = "a long random string"                  # openssl rand -hex 32
+client_id = "..."
+client_secret = "..."
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+```
 
 ```sh
 .venv/bin/python -m streamlit run app.py   # start the app
@@ -29,8 +48,8 @@ TEST_DATABASE_URL=postgresql://... .venv/bin/python -m pytest   # also test stor
 ## Deploy
 
 1. Push to GitHub, then create an app on [Streamlit Community Cloud](https://share.streamlit.io) from `main` and `app.py`, with Python 3.12.
-2. Paste the `GROQ_API_KEY` and `DATABASE_URL` lines into the app's **Secrets**.
-3. Under **Share**, choose **Only specific people can view this app**. Otherwise anyone with the link can use your Groq quota **and read or delete your saved transcripts**.
+2. Paste all the secrets into the app's **Secrets**, with `redirect_uri` changed to the online address.
+3. Control who can use your Groq quota: set `ALLOWED_EMAILS`, or under **Share** choose **Only specific people can view this app**.
 
 Audio is sent to Streamlit's server and to Groq. Results are kept only in the browser session unless you click **Save**, which stores the text (never the audio) in your database.
 

@@ -7,6 +7,8 @@ from psycopg.types.json import Jsonb
 
 from core.models import AppError, Segment
 
+# Each statement is safe to repeat. Rows saved before sign-in existed have no user_id,
+# so nobody can see them until they are given an owner.
 SCHEMA = """
 create table if not exists transcripts (
     id uuid primary key,
@@ -14,8 +16,11 @@ create table if not exists transcripts (
     duration real not null,
     segments jsonb not null,
     created_at timestamptz not null default now()
-)
+);
+alter table transcripts add column if not exists user_id text;
+create index if not exists transcripts_by_user on transcripts (user_id, created_at desc);
 """
+_ready: set[str] = set()  # databases whose schema is set up
 
 
 @dataclass
@@ -26,38 +31,46 @@ class Saved:
     created_at: datetime
 
 
-def save(url: str, id: str, name: str, segments: list[Segment]) -> None:
+def save(url: str, user_id: str, id: str, name: str, segments: list[Segment]) -> None:
     """Save a transcript. Saving the same id again replaces it, so retrying is safe."""
-    _run(url, """
-        insert into transcripts (id, name, duration, segments) values (%s, %s, %s, %s)
+    rows = _run(url, """
+        insert into transcripts (id, user_id, name, duration, segments) values (%s, %s, %s, %s, %s)
         on conflict (id) do update
         set name = excluded.name, duration = excluded.duration, segments = excluded.segments
-    """, (id, name, segments[-1].end, Jsonb([asdict(s) for s in segments])))
+        where transcripts.user_id = excluded.user_id
+        returning id
+    """, (id, user_id, name, segments[-1].end, Jsonb([asdict(s) for s in segments])))
+    if not rows:
+        raise AppError("This transcript belongs to another account.")
 
 
-def list_saved(url: str) -> list[Saved]:
+def list_saved(url: str, user_id: str) -> list[Saved]:
     rows = _run(url, """
-        select id::text, name, duration, created_at from transcripts order by created_at desc
-    """)
+        select id::text, name, duration, created_at from transcripts
+        where user_id = %s order by created_at desc
+    """, (user_id,))
     return [Saved(*row) for row in rows]
 
 
-def load(url: str, id: str) -> list[Segment]:
-    rows = _run(url, "select segments from transcripts where id = %s", (id,))
+def load(url: str, user_id: str, id: str) -> list[Segment]:
+    rows = _run(url, "select segments from transcripts where id = %s and user_id = %s", (id, user_id))
     if not rows:
         raise AppError("This transcript has already been deleted.")
     return [Segment(**s) for s in rows[0][0]]
 
 
-def delete(url: str, id: str) -> None:
-    _run(url, "delete from transcripts where id = %s", (id,))
+def delete(url: str, user_id: str, id: str) -> None:
+    _run(url, "delete from transcripts where id = %s and user_id = %s", (id, user_id))
 
 
-def _run(url: str, query: str, values: tuple = ()) -> list[tuple]:
+def _run(url: str, query: str, values: tuple) -> list[tuple]:
     try:
         # prepare_threshold=None: prepared statements can fail on pooled connections
         with psycopg.connect(url, connect_timeout=15, prepare_threshold=None) as connection:
-            connection.execute(SCHEMA)
+            if url not in _ready:
+                connection.execute(SCHEMA)
+                connection.commit()
+                _ready.add(url)
             cursor = connection.execute(query, values)
             return cursor.fetchall() if cursor.description else []
     except psycopg.Error:  # the original message can contain connection details

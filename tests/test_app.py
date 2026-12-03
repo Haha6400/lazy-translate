@@ -116,22 +116,40 @@ def test_recording_and_upload_keep_separate_results(page):
     assert page.calls["transcribe"] == 4
 
 
+class User(dict):
+    @property
+    def is_logged_in(self):
+        return bool(self)
+
+
+ME = User(iss="https://accounts.google.com", sub="123", email="Me@example.com", email_verified=True)
+
+
+def sign_in(page, monkeypatch, user=ME):
+    page.secrets["auth"] = {"client_id": "test"}
+    monkeypatch.setattr(st, "user", user)
+
+
 @pytest.fixture
 def database(page, monkeypatch):
-    rows = {}
+    rows, rows_by_user = {}, {}
 
-    def save(url, id, name, segments):
+    def save(url, user, id, name, segments):
         if rows.pop("broken", None):
             raise AppError("Can't reach the database.")
         rows[id] = (name, list(segments))
+        rows_by_user.setdefault(user, []).append(id)
 
     monkeypatch.setattr(core.storage, "save", save)
-    monkeypatch.setattr(core.storage, "load", lambda url, id: rows[id][1])
-    monkeypatch.setattr(core.storage, "delete", lambda url, id: rows.pop(id))
-    monkeypatch.setattr(core.storage, "list_saved", lambda url: [
+    monkeypatch.setattr(core.storage, "load", lambda url, user, id: rows[id][1])
+    monkeypatch.setattr(core.storage, "delete", lambda url, user, id: rows.pop(id))
+    monkeypatch.setattr(core.storage, "list_saved", lambda url, user: [
         core.storage.Saved(id, name, 60, datetime(2026, 12, 3, tzinfo=UTC))
-        for id, (name, _) in rows.items()])
+        for id, (name, _) in rows.items() if id in rows_by_user.get(user, [])])
     page.secrets["DATABASE_URL"] = "test"
+    sign_in(page, monkeypatch)
+    page.run()
+    page.by_user = rows_by_user
     return rows
 
 
@@ -142,6 +160,7 @@ def test_nothing_is_saved_until_asked(page, database):
     page.button("save").click().run()
     assert not page.exception
     assert [name for name, _ in database.values()] == ["talk"]
+    assert list(page.by_user) == ["https://accounts.google.com|123"]
     assert "Save" not in labels(page)
     assert "Open" in labels(page)
 
@@ -158,3 +177,29 @@ def test_failed_save_can_be_retried(page, database):
 def test_no_save_without_a_database(page):
     start_button(page).click().run()
     assert has_results(page) and "Save" not in labels(page)
+
+
+def test_sign_in_comes_first(page, monkeypatch):
+    sign_in(page, monkeypatch, User())
+    page.run()
+    assert not page.exception and labels(page) == ["Sign in with Google"]
+
+
+@pytest.mark.parametrize("allowed, user, ok", [
+    (["me@example.com"], ME, True),
+    ("other@example.com, me@example.com", ME, True),
+    (["other@example.com"], ME, False),
+    (["me@example.com"], User(ME, email_verified=False), False),
+])
+@pytest.mark.parametrize("below_auth", [False, True])
+def test_allowed_emails(page, monkeypatch, allowed, user, ok, below_auth):
+    sign_in(page, monkeypatch, user)
+    if below_auth:
+        page.secrets["auth"] = {"client_id": "test", "ALLOWED_EMAILS": allowed}
+    else:
+        page.secrets["ALLOWED_EMAILS"] = allowed
+    page.run()
+    assert not page.exception
+    assert ("Transcribe and translate" in labels(page)) == ok
+    assert bool(page.error) != ok
+    assert "Sign out" in labels(page)
