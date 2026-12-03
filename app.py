@@ -32,7 +32,7 @@ try {
   const page = window.parent.document;
   const link = page.querySelector('link[rel="apple-touch-icon"]') ?? page.createElement("link");
   link.rel = "apple-touch-icon";
-  link.href = new URL("app/static/icon.png", document.baseURI).href;
+  link.href = new URL("app/static/icon-phone.png", document.baseURI).href;
   page.head.append(link);
 } catch { /* not allowed here: the default icon stays */ }
 </script>"""

@@ -1,5 +1,6 @@
 [server]
 maxUploadSize = 200
+enableStaticServing = true  # serves the phone icon in static/
 
 [browser]
 gatherUsageStats = false
