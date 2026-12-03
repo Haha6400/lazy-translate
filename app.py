@@ -18,6 +18,7 @@ from core.transcribe import join_sentences, transcribe
 from core.translate import translate
 
 HERE = Path(__file__).parent
+SOURCES = {"upload": "Upload a file", "record": "Record", "live": "Real-time translation"}
 live_component = st.components.v2.component(
     "live_translation",
     html=(HERE / "components/live.html").read_text(),
@@ -60,19 +61,19 @@ class Job:
         return bool(self.segments) and not self.untranslated
 
 
-def get_job(audio, terms: str, pair: Pair) -> Job:
+def get_job(audio, pair: Pair) -> Job:
     hashes = st.session_state.setdefault("hashes", {})
     if audio.file_id not in hashes:
         hashes[audio.file_id] = hashlib.sha256(audio.getbuffer()).hexdigest()
     jobs = st.session_state.setdefault("jobs", {})
-    key = (hashes[audio.file_id], terms, pair)
+    key = (hashes[audio.file_id], pair)
     if key not in jobs:
         jobs[key] = Job(pair)
     job = jobs[key]
     if not job.segments and not job.transcript:
         # The same recording may already be transcribed for another target language.
-        for (audio_hash, other_terms, other), done in jobs.items():
-            if (audio_hash, other_terms, other.spoken) == (*key[:2], pair.spoken) and done.segments:
+        for (audio_hash, other), done in jobs.items():
+            if (audio_hash, other.spoken) == (key[0], pair.spoken) and done.segments:
                 job.transcript = done.segments
                 break
     return job
@@ -114,7 +115,7 @@ def show_account(running: bool) -> None:
         st.button("Sign out", key="sign_out", on_click=st.logout, type="tertiary", disabled=running)
 
 
-def run(job: Job, audio, terms: str, results) -> None:
+def run(job: Job, audio, results) -> None:
     if not secret("GROQ_API_KEY"):
         raise AppError("GROQ_API_KEY is missing from the app's secrets.")
     client = make_client(secret("GROQ_API_KEY"))
@@ -133,7 +134,7 @@ def run(job: Job, audio, terms: str, results) -> None:
                 label = f"Transcribing part {i + 1} of {len(chunks)}"
                 show = lambda note="": progress.progress(i / len(chunks), label + note)
                 show("…")
-                job.chunks[i] = transcribe(client, chunk, job.pair.spoken, terms, lambda s: show(waiting(s)))
+                job.chunks[i] = transcribe(client, chunk, job.pair.spoken, lambda s: show(waiting(s)))
         segments = join_sentences([s for i in sorted(job.chunks) for s in job.chunks[i]])
         if not segments:
             raise AppError("No speech found in this recording.")
@@ -150,7 +151,7 @@ def run(job: Job, audio, terms: str, results) -> None:
             show_side_by_side(job.segments, job.pair, pending="…")
 
     refresh()
-    for _ in translate(client, job.segments, job.pair, terms, lambda s: show_translation(waiting(s))):
+    for _ in translate(client, job.segments, job.pair, lambda s: show_translation(waiting(s))):
         refresh()
     if job.untranslated:
         raise AppError(f"{job.untranslated} lines could not be translated.")
@@ -204,8 +205,8 @@ def show_hero() -> None:
         <div class="hero">
           <div class="eyebrow">Lazy Translate</div>
           <h1>Every word, <em>translated.</em></h1>
-          <p class="lead">Upload a recording, use your microphone or translate live. Get an English
-          or Japanese transcript with its translation side by side, ready to download.</p>
+          <p class="lead">Upload a recording, use your microphone or translate live, in English,
+          Japanese or Vietnamese. See the transcript and translation side by side.</p>
         </div>
     """)
 
@@ -220,11 +221,9 @@ def show_sign_in() -> None:
 
 def show_picker(running: bool) -> None:
     with st.container(horizontal=True, horizontal_alignment="center", key="picker"):
-        st.button("Upload a file", key="pick_upload", on_click=pick, args=("upload",),
-                  disabled=running)
-        st.button("Record", key="pick_record", on_click=pick, args=("record",), disabled=running)
-        st.button("Real-time translation", key="pick_realtime", on_click=pick, args=("live",),
-                  disabled=running)
+        for source, title in SOURCES.items():
+            st.button(title, key=f"pick_{source}", on_click=pick, args=(source,), disabled=running,
+                      type="primary" if source == st.session_state.source else "secondary")
     st.html("""
         <div class="hero"><div class="facts">
           <span>Up to 2 hours</span><span>Text and subtitles</span><span>Saved only if you choose</span>
@@ -238,22 +237,23 @@ def pick(source: str) -> None:
 
 def choose_audio(running: bool):
     """Return the audio from the chosen source, and a name for its downloads."""
-    source = st.session_state.setdefault("source", "upload")
+    source = st.session_state.source
     # Both are always drawn and only one is shown, because Streamlit forgets inputs that aren't drawn.
     # Hide Streamlit's wrapper around them too, or the empty wrapper leaves a gap in the card.
     for panel in {"upload", "record"} - {source}:
         st.html(f"""<style>[data-testid="stLayoutWrapper"]:has(> .st-key-{panel}_panel)
                     {{ display: none; }}</style>""")
     with st.container(key="upload_panel"):
-        st.html('<div class="card-label">Upload a file</div>')
         upload = st.file_uploader("Recording (.m4a, up to 200 MB and 2 hours)",
                                   type=["m4a"], key="upload", disabled=running)
         if upload:
             st.audio(upload, format="audio/mp4")
     with st.container(key="record_panel"):
-        st.html('<div class="card-label">Record</div>')
-        recording = st.audio_input("Record your voice", key="recording", disabled=running)
-        st.caption("Best for up to 20 minutes. Keep this page open and your screen on: "
+        # Never disabled: Streamlit drops a recording that arrives while its widget is being disabled.
+        # Recording again during a run interrupts it and starts over with the new recording.
+        recording = st.audio_input("Record your voice", key="recording", on_change=recorded)
+        st.caption("Choose the languages first: transcribing and translating start when you stop. "
+                   "Best for up to 20 minutes. Keep this page open and your screen on, because "
                    "the recording is only sent when you stop.")
         if recording:
             st.download_button("Download recording (.wav)", recording, "recording.wav",
@@ -274,22 +274,12 @@ def choose_languages(disabled: bool) -> Pair:
     return Pair(spoken, target)
 
 
-def ask_terms(disabled: bool) -> str:
-    return st.text_input(
-        "Key terms (optional)", key="terms", max_chars=400, disabled=disabled,
-        placeholder="machine learning, neural network, Ada Lovelace",
-        help="Names and technical words from the recording. They help it spell them correctly. "
-             "Only list words that are really spoken.",
-    ).strip()
-
-
 def live_started() -> None:
     """Start was pressed and the microphone is on: give the browser a token."""
     session = {"id": st.session_state.live.start}
     pair = st.session_state.live_pair
     try:
-        session |= live.create_session(secret("GEMINI_API_KEY"), pair,
-                                       st.session_state.get("terms", "").strip())
+        session |= live.create_session(secret("GEMINI_API_KEY"), pair)
     except AppError as error:
         session["error"] = str(error)
     st.session_state.live_session = session
@@ -305,17 +295,14 @@ def live_done() -> None:
     st.session_state.live_active = False
 
 
-def show_live(pair: Pair) -> tuple[Job | None, str]:
+def show_live(pair: Pair) -> Job | None:
     """Draw the real-time panel. Returns the last finished session, if there is one."""
     active = st.session_state.get("live_active", False)
-    running = st.session_state.get("running", False)
-    st.html('<div class="card-label">Real-time translation</div>')
     if not secret("GEMINI_API_KEY"):
         st.caption("To use real-time translation, add GEMINI_API_KEY to the app's secrets.")
-        return None, ""
+        return None
     if not active:
         st.session_state.live_pair = pair  # fixed while a session is running
-    terms = ask_terms(disabled=active or running)
     live_component(
         key="live", data={"session": st.session_state.get("live_session"), "active": active},
         on_start_change=live_started, on_done_change=live_done,
@@ -323,11 +310,16 @@ def show_live(pair: Pair) -> tuple[Job | None, str]:
     st.caption("Your microphone is sent to Google Gemini while this is on. On its free tier, Google may "
                "use it to improve its products, so ask the people you record first. Keep this page open. Save or "
                "download the result before starting again.")
-    return None if active else st.session_state.get("live_job"), terms
+    return None if active else st.session_state.get("live_job")
 
 
 def start() -> None:
     st.session_state.running = True
+
+
+def recorded() -> None:
+    """A recording was finished or cleared. show_translator() starts the work if there is one."""
+    st.session_state.auto_start = True
 
 
 def save(job: Job, default_name: str) -> None:
@@ -436,6 +428,7 @@ def main() -> None:
         if not is_allowed():
             st.error("This account doesn't have access to the app.")
             return
+    st.session_state.setdefault("source", "upload")
     locked = running or st.session_state.get("live_active", False)
     show_hero()
     show_picker(locked)
@@ -447,18 +440,22 @@ def main() -> None:
 
 def show_translator(running: bool) -> None:
     with st.container(key="input_card"):
+        st.html(f'<h2 class="card-title">{SOURCES[st.session_state.source]}</h2>')
         pair = choose_languages(running or st.session_state.get("live_active", False))
         audio, name = choose_audio(running)
         if st.session_state.source == "live":
-            (job, terms), name = show_live(pair), "Live session"
+            job, name = show_live(pair), "Live session"
         elif audio:
-            terms = ask_terms(disabled=running)
-            job = get_job(audio, terms, pair)
+            job = get_job(audio, pair)
         else:
             job = None
+        auto_start = st.session_state.pop("auto_start", False)
         if not job:
             st.session_state.running = False
             return
+        if auto_start and st.session_state.source == "record" and not job.done:
+            start()
+            st.rerun()
         if not job.done:
             label = ("Retry translation" if job.segments else "Translate" if job.transcript
                      else "Continue" if job.chunks else "Transcribe and translate")
@@ -471,7 +468,7 @@ def show_translator(running: bool) -> None:
         job.error = ""
         try:
             with status:
-                run(job, audio, terms, results)
+                run(job, audio, results)
         except AppError as error:
             job.error = str(error)
         finally:  # also when the page is interrupted, so the button comes back

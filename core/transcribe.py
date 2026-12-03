@@ -12,12 +12,10 @@ MAX_JOINED_WORDS = 40
 JAPANESE_STYLE = "こんにちは。はい、これから会話を始めます。"
 
 
-def transcribe(client, chunk: Chunk, spoken: str = "en", terms: str = "",
+def transcribe(client, chunk: Chunk, spoken: str = "en",
                on_wait=lambda seconds: None) -> list[Segment]:
     """Transcribe one chunk. Pass all chunks' results to join_sentences() next."""
     audio = chunk.path.read_bytes()
-    # The prompt can hold 224 tokens, and Japanese uses about one per character.
-    prompt = JAPANESE_STYLE + terms[:150] if spoken == "ja" else terms
     try:
         result = call(lambda: client.audio.transcriptions.create(
             file=(chunk.path.name, audio),
@@ -25,10 +23,10 @@ def transcribe(client, chunk: Chunk, spoken: str = "en", terms: str = "",
             language=spoken,
             response_format="verbose_json",
             temperature=0,
-            prompt=prompt,
+            prompt=JAPANESE_STYLE if spoken == "ja" else "",
         ), on_wait)
     except BadRequestError:
-        raise AppError("Groq couldn't process this audio. If you added key terms, try a shorter list.") from None
+        raise AppError("Groq couldn't process this audio.") from None
     return [
         Segment(i, s["start"] + chunk.offset, s["end"] + chunk.offset, s["text"].strip())
         for i, s in enumerate(result.segments or [])

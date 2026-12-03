@@ -8,9 +8,8 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 - Upload one `.m4a` file, up to 200 MB and 2 hours
 - Or record in the browser, best for up to about 20 minutes
 - Or translate live while speaking, up to 2 hours
-- Optional key terms (names, technical words) to improve accuracy
-- Transcript with timestamps, from English or Japanese
-- Translation into Vietnamese, or from Japanese into English
+- Transcript with timestamps, from English, Japanese or Vietnamese
+- Translation: English → Vietnamese, Japanese → Vietnamese or English, Vietnamese → Japanese
 - Each translated line stays next to the line it came from
 - Download as `.txt` and `.srt`
 - Save transcripts with their translations, then open or delete them later
@@ -97,16 +96,15 @@ class Segment:
 - Work in a temporary directory that is deleted afterwards, including on failure.
 
 ### 4.2 `transcribe.py`: English text
-`transcribe(chunk, terms) -> list[Segment]`
+`transcribe(chunk, spoken) -> list[Segment]`
 
 - Call Whisper with the chosen `language`, `response_format="verbose_json"` and `temperature=0`.
-- Pass the user's key terms as Whisper's `prompt` (maximum 224 tokens). In the test this fixed errors such as "landing space" for "latent space". Terms can also bias the transcript, so list only words that are really in the recording.
 - Join sentences that Whisper split across segments, stopping at a pause of 2 seconds or about 40 words. Translating half-sentences caused misaligned lines.
 - Add the chunk's offset to each timestamp, then number segments across the whole recording.
 - If no speech is found, show a clear message and skip translation.
 
 ### 4.3 `translate.py`: Vietnamese text
-`translate(segments, terms) -> list[Segment]`
+`translate(segments, pair) -> list[Segment]`
 
 - Send segments in batches of about 400 English words, with the previous few segments as context so pronouns and terms stay consistent.
 - Use a strict JSON schema that returns `id`, `source` (the source line copied back) and `translation` for each segment.
@@ -163,10 +161,9 @@ One page, usable on a phone.
             Every word, translated.
    [ Upload a file ] [ Record ] [ Real-time ]
 ┌──────────────────────────────────────────────┐
-│ From [English|Japanese]  To [Vietnamese|...] │
-│ UPLOAD A FILE  (or RECORD, or REAL-TIME)     │
+│ Upload a file   (or Record, or Real-time)    │
+│ From [English|Japanese|...]  To [...]        │
 │ [ file uploader, or microphone ]             │
-│ Key terms (optional): [ latent space, ... ]  │
 │ [ Transcribe and translate ]                 │
 │ Translating: 35 of 72 lines ███████░░░░░     │
 └──────────────────────────────────────────────┘

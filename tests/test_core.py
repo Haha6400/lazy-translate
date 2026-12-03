@@ -1,5 +1,6 @@
 import json
 import subprocess
+import unicodedata
 from types import SimpleNamespace
 
 import httpx
@@ -243,3 +244,15 @@ def test_japanese_subtitles_are_short_and_keep_every_character():
              for line in b.split("\n")[2:]]
     assert "".join(lines) == text
     assert all(len(line) <= 23 and line[0] not in "、。！？" for line in lines)
+
+
+# --- Vietnamese to Japanese ---
+
+def test_vietnamese_lines_are_checked_against_japanese():
+    pair, source = Pair("vi", "ja"), "Hôm nay tôi muốn nói về phương pháp học máy."
+    good = "今日は機械学習の方法についてお話しします。"
+    assert is_valid({"source": source, "translation": good}, source, pair)
+    assert is_valid({"source": unicodedata.normalize("NFD", source), "translation": good}, source, pair)
+    assert not is_valid({"source": "Cảm ơn các bạn đã lắng nghe.", "translation": good}, source, pair)
+    assert not is_valid({"source": source, "translation": "今日"}, source, pair)
+    assert "です・ます" in make_prompt(pair) and "です・ます" not in make_prompt(Pair("ja", "vi"))

@@ -21,10 +21,8 @@ MAX_ROWS = 10_000
 MAX_TEXT = 20_000
 
 
-def make_setup(pair: Pair, terms: str = "") -> dict:
+def make_setup(pair: Pair) -> dict:
     instruction = f"Translate into natural spoken {NAMES[pair.target]}. Keep names and technical terms."
-    if terms:
-        instruction += f" Vocabulary used in this talk: {terms}"
     return {
         "model": MODEL,
         "systemInstruction": {"parts": [{"text": instruction}]},
@@ -37,9 +35,9 @@ def make_setup(pair: Pair, terms: str = "") -> dict:
     }
 
 
-def create_session(api_key: str, pair: Pair, terms: str = "") -> dict:
+def create_session(api_key: str, pair: Pair) -> dict:
     """Return what the browser needs to connect."""
-    setup = make_setup(pair, terms)
+    setup = make_setup(pair)
     expires = (datetime.now(UTC) + timedelta(minutes=MAX_MINUTES + 10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         response = httpx.post(TOKEN_URL, headers={"x-goog-api-key": api_key}, timeout=20, json={

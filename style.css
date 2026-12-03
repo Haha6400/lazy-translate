@@ -37,20 +37,20 @@
 }
 [data-testid="stButton"] button p, [data-testid="stDownloadButton"] button p,
 [data-testid="stPopover"] button p { font-weight: 600; }
-.st-key-pick_upload button, .st-key-go button, .st-key-sign_in button {
-  background: var(--ink); border: 1px solid var(--ink); color: #fff;
+.st-key-go button, .st-key-sign_in button { background: var(--ink); border: 1px solid var(--ink); color: #fff; }
+.st-key-go button:hover, .st-key-sign_in button:hover { background: #2b3547; border-color: #2b3547; color: #fff; }
+.st-key-go button:disabled { opacity: 0.45; }
+
+/* Tabs: the open one is lavender, like the headline, and bold */
+.st-key-picker button { background: #fff; border: 1px solid #cfc9b9; color: #4b4d55; }
+.st-key-picker button p { font-weight: 500; }
+.st-key-picker button:hover { background: #fff; border-color: var(--lavender); color: var(--ink); }
+.st-key-picker button[data-testid="stBaseButton-primary"],
+.st-key-picker button[data-testid="stBaseButton-primary"]:hover {
+  background: var(--lavender); border-color: var(--lavender); color: var(--ink);
 }
-.st-key-pick_upload button:hover, .st-key-go button:hover, .st-key-sign_in button:hover {
-  background: #2b3547; border-color: #2b3547; color: #fff;
-}
-.st-key-pick_record button { background: #fff; border: 1px solid var(--ink); color: var(--ink); }
-.st-key-pick_record button:hover { background: var(--card); border-color: var(--ink); color: var(--ink); }
-.st-key-pick_realtime button { background: #fff; border: 1px solid #fff; color: var(--ink); }
-.st-key-pick_realtime button:hover { background: var(--card); border-color: var(--card); color: var(--ink); }
-.st-key-pick_upload button:disabled, .st-key-pick_record button:disabled,
-.st-key-pick_realtime button:disabled, .st-key-go button:disabled {
-  opacity: 0.45;
-}
+.st-key-picker button[data-testid="stBaseButton-primary"] p { font-weight: 700; }
+.st-key-picker button:disabled { opacity: 0.55; }
 
 .st-key-account a { color: inherit; text-decoration: none; pointer-events: none; }
 
@@ -60,6 +60,10 @@
   padding: 2rem 2.25rem; box-shadow: 0 12px 32px rgb(60 45 20 / 8%);
 }
 .card-label { color: var(--purple); }
+h2.card-title {
+  font-family: "Instrument Serif", Georgia, serif; font-weight: 400; color: var(--ink);
+  font-size: 2.5rem; line-height: 1.1; letter-spacing: -0.02em; margin: 0; padding: 0;
+}
 
 [class*="st-key-history-row-"] { border-bottom: 1px solid #d3ccb8; padding-bottom: 0.9rem; }
 .st-key-save button { background: var(--ink); border: 1px solid var(--ink); color: #fff; }

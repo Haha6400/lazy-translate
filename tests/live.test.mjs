@@ -13,7 +13,7 @@ test("a late translation stays with its own sentence", () => {
   t.add("translation", "Xin chào mọi người.", 4);
   assert.equal(t.settle(5.5), false); // one Vietnamese sentence is still missing
   t.add("translation", " Hôm nay chúng ta bắt đầu.", 6);
-  assert.equal(t.settle(7), true);
+  assert.equal(t.settle(8.5), true);
   assert.deepEqual(t.rows, [
     { start: 1, end: 3, text: "Hello everyone.", translation: "Xin chào mọi người." },
     { start: 3, end: 3, text: "Today we start.", translation: "Hôm nay chúng ta bắt đầu." },
@@ -73,7 +73,7 @@ test("Japanese is split at 。 and joined without spaces", () => {
   t.add("text", "質問は最後にお願いします。", 6);
   t.add("translation", "Good morning. Today I will talk about machine learning.", 5);
   t.add("translation", " Please ask questions at the end.", 9);
-  assert.equal(t.settle(10), true);
+  assert.equal(t.settle(11.5), true);
   assert.deepEqual(t.rows.map((r) => [r.text, r.translation]), [
     ["おはようございます。", "Good morning."],
     ["今日は機械学習について話します。", "Today I will talk about machine learning."],
@@ -106,4 +106,22 @@ test("spaces between Latin words survive in Japanese speech", () => {
   for (const part of ["これ は Google", " Cloud の", " 話 です 。"]) t.add("text", part, 1);
   t.close();
   assert.equal(t.rows[0].text, "これはGoogle Cloudの話です。");
+});
+
+test("a real vi-ja session stays paired while the translation falls further behind", () => {
+  const t = new Transcript("vi-ja");
+  let before = 0;
+  for (const [time, part, text] of sessions["vi-ja"]) {
+    for (let tick = before + 0.25; tick < time; tick += 0.25) t.settle(tick);
+    before = time;
+    t.add(part, text, time);
+  }
+  t.close();
+  const row = (words) => t.rows.find((r) => r.text.includes(words))?.translation ?? "";
+  assert.match(row("Tại sao"), /^なぜ/u);
+  assert.match(row("thuộc lòng"), /^モデルは何も/u);
+  assert.match(row("300 bản"), /300件.*3月/u); // one long sentence became two
+  assert.match(row("email"), /メール/u);
+  assert.match(row("lắng nghe"), /ご清聴/u);
+  assert.ok(t.rows.every((r) => r.text && r.translation));
 });

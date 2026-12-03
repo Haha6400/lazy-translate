@@ -20,11 +20,11 @@ def reply(monkeypatch, status=200, body=None, error=None):
 
 def test_browser_gets_a_locked_token_but_not_the_key(monkeypatch):
     sent = reply(monkeypatch, body={"name": "auth_tokens/abc"})
-    session = live.create_session("secret-key", Pair("ja", "vi"), "latent space")
+    session = live.create_session("secret-key", Pair("ja", "vi"))
     assert session["token"] == "auth_tokens/abc"
     assert "secret-key" not in str(session) and "secret-key" not in sent["url"]
     assert sent["json"]["bidiGenerateContentSetup"] == session["setup"]
-    assert "latent space" in str(session["setup"]["systemInstruction"])
+    assert "Vietnamese" in str(session["setup"]["systemInstruction"])
     assert session["setup"]["generationConfig"]["translationConfig"]["targetLanguageCode"] == "vi"
 
 

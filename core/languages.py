@@ -1,9 +1,10 @@
 """Supported languages, and measuring text that may have no spaces between words."""
 import re
+import unicodedata
 from dataclasses import dataclass
 
 NAMES = {"en": "English", "ja": "Japanese", "vi": "Vietnamese"}
-TARGETS = {"en": ["vi"], "ja": ["vi", "en"]}  # spoken language -> what it can be translated into
+TARGETS = {"en": ["vi"], "ja": ["vi", "en"], "vi": ["ja"]}  # spoken language -> what it can be translated into
 
 _JAPANESE = r"\u3005\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f"
 _TOKEN = re.compile(rf"[{_JAPANESE}]|[^\W{_JAPANESE}]+")
@@ -22,7 +23,8 @@ class Pair:
 
 def tokens(text: str) -> list[str]:
     """Words, or single characters for Japanese."""
-    return _TOKEN.findall(text.lower())
+    # Vietnamese accents can be stored in two ways; NFC makes them comparable.
+    return _TOKEN.findall(unicodedata.normalize("NFC", text).lower())
 
 
 def length(text: str) -> float:

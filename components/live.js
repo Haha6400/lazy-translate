@@ -58,26 +58,40 @@ function sentences({ text, marks }, includeUnfinished = true) {
   });
 }
 
-// Pair the sentences of both languages by length and timing. One sentence may be translated
-// as two or three, or the other way round. Returns groups as [source from, source to, translation from, translation to].
+// Pair the sentences of both languages by length, timing, questions and numbers. One sentence may be translated
+// as two or three, or the other way round. The delay may grow during long speech, so each pair
+// is compared with the delay of the pair before it. Returns groups as [source from, source to, translation from, translation to].
 const SHAPES = [[1, 1, 0], [1, 2, 1], [2, 1, 1], [2, 2, 1.5], [1, 3, 2], [3, 1, 2]];
-const WORD_RATIO = { "en-vi": 1.3, "ja-vi": 1, "ja-en": 0.7 }; // measured on real sessions
-const TYPICAL_DELAY = 1.5; // seconds
+const WORD_RATIO = { "en-vi": 1.3, "ja-vi": 1, "ja-en": 0.7, "vi-ja": 1 }; // measured on real sessions
+const OPEN_ROWS = 3; // newest rows that may still change
+const TYPICAL_DELAY = 1.5; // seconds, when the translation has caught up
 
-export function align(source, translated, pair, allSource = true) {
+// How badly two texts disagree on question marks and numbers, which survive translation.
+function clues(source, translated) {
+  const numbers = (text) => new Set(text.match(/\d+/gu));
+  const asks = (text) => text.match(/[?？]/gu)?.length ?? 0;
+  const from = numbers(source), to = numbers(translated);
+  const different = [...from].filter((n) => !to.has(n)).length + [...to].filter((n) => !from.has(n)).length;
+  return Math.min(different, 3) + 2 * Math.min(Math.abs(asks(source) - asks(translated)), 1);
+}
+
+export function align(source, translated, pair, allSource = true, startDelay = TYPICAL_DELAY) {
   const best = Array.from({ length: source.length + 1 }, () => Array(translated.length + 1).fill(null));
-  best[0][0] = { cost: 0 };
+  best[0][0] = { cost: 0, delay: startDelay };
   for (let i = 0; i <= source.length; i++) {
     for (let j = 0; j <= translated.length; j++) {
       if (!best[i][j]) continue;
       for (const [di, dj, penalty] of SHAPES) {
         const x = i + di, y = j + dj;
         if (x > source.length || y > translated.length) continue;
-        const total = (list, from, to) => list.slice(from, to).reduce((n, s) => n + countWords(s.text), 0);
-        const ratio = Math.log((total(translated, j, y) + 1) / (total(source, i, x) * WORD_RATIO[pair] + 1));
-        const delay = (translated[y - 1].end - source[x - 1].end - TYPICAL_DELAY) / 2;
-        const cost = best[i][j].cost + penalty + 2 * ratio ** 2 + delay ** 2;
-        if (!best[x][y] || cost < best[x][y].cost) best[x][y] = { cost, i, j };
+        const said = joinText(source.slice(i, x)), result = joinText(translated.slice(j, y));
+        const ratio = Math.log((countWords(result) + 1) / (countWords(said) * WORD_RATIO[pair] + 1));
+        const delay = translated[y - 1].end - source[x - 1].end;
+        const change = (delay - best[i][j].delay) / 2;
+        const tooEarly = Math.min(0, delay + 0.5); // a translation can't end before the speech
+        const cost = best[i][j].cost + penalty + 2 * ratio ** 2 + change ** 2
+          + 4 * tooEarly ** 2 + clues(said, result);
+        if (!best[x][y] || cost < best[x][y].cost) best[x][y] = { cost, delay, i, j };
       }
     }
   }
@@ -102,6 +116,7 @@ export function align(source, translated, pair, allSource = true) {
 export class Transcript {
   rows = [];
   block = null;
+  delay = TYPICAL_DELAY;
 
   constructor(pair = "en-vi") { this.pair = pair; }
 
@@ -111,7 +126,7 @@ export class Transcript {
       this.block = { start: time, end: time, text: { text: "", marks: [] }, translation: { text: "", marks: [] } };
     }
     const stream = this.block[part];
-    if (part === "text" && this.pair.startsWith("ja")) text = tidyJapanese(stream.text, text);
+    if (this.pair.split("-")[part === "text" ? 0 : 1] === "ja") text = tidyJapanese(stream.text, text);
     stream.marks.push([stream.text.length, time]);
     stream.text += text;
     this.block.end = time;
@@ -126,7 +141,8 @@ export class Transcript {
     const matched = isFinished(source.text) && isFinished(translated.text)
       && sentences(source).length === sentences(translated).length;
     const both = source.text.trim() && translated.text.trim();
-    if ((matched && quiet > 0.8) || (both && quiet > 4) || quiet > 10) {
+    // Messages arrive about once a second, so a shorter silence doesn't mean it has finished.
+    if ((matched && quiet > 2) || (both && quiet > 4) || quiet > 10) {
       this.close();
       return true;
     }
@@ -137,11 +153,14 @@ export class Transcript {
   advance() {
     const { text: source, translation: translated } = this.block;
     const from = sentences(source, false), to = sentences(translated, false);
-    if (to.length < 5) return false;
-    const groups = align(from, to, this.pair, false)?.slice(0, -2);
+    if (to.length < OPEN_ROWS + 3) return false;
+    const groups = align(from, to, this.pair, false, this.delay)?.slice(0, -OPEN_ROWS);
+    // Its translation may still be arriving, so the last spoken sentence always stays open.
+    while (groups?.length && groups.at(-1)[1] === from.length) groups.pop();
     if (!groups?.length) return false;
     this.push(from, to, groups);
     const [, lastSource, , lastTranslated] = groups.at(-1);
+    this.delay = to[lastTranslated - 1].end - from[lastSource - 1].end;
     for (const [stream, cut] of [[source, from[lastSource - 1].to], [translated, to[lastTranslated - 1].to]]) {
       const before = stream.marks.findLast(([offset]) => offset <= cut);
       stream.marks = [[0, before[1]], ...stream.marks.filter(([offset]) => offset > cut)
@@ -157,7 +176,9 @@ export class Transcript {
     if (!block) return;
     this.block = null;
     const source = sentences(block.text), translated = sentences(block.translation);
-    const groups = source.length && translated.length ? align(source, translated, this.pair) : null;
+    const groups = source.length && translated.length 
+      ? align(source, translated, this.pair, true, this.delay) : null;
+    this.delay = TYPICAL_DELAY; // after a pause the translation has caught up
     if (groups) this.push(source, translated, groups);
     else this.rows.push({ start: block.start, end: block.end,
       text: block.text.text.trim(), translation: block.translation.text.trim() });

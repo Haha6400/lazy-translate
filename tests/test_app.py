@@ -27,14 +27,14 @@ class Upload(io.BytesIO):
 def page(monkeypatch):
     calls = {"transcribe": 0, "translate": 0}
 
-    def transcribe(client, chunk, spoken, terms, on_wait):
+    def transcribe(client, chunk, spoken, on_wait):
         calls["spoken"] = spoken
         calls["transcribe"] += 1
         if calls["transcribe"] == calls.get("fail_transcribe"):
             raise AppError("Network problem.")
         return [Segment(0, chunk.offset, chunk.offset + 1, f"It costs $5 at {chunk.offset}.")]
 
-    def translate(client, segments, pair, terms, on_wait):
+    def translate(client, segments, pair, on_wait):
         calls["pair"] = pair
         calls["translate"] += 1
         segments[0].translation = "Xin chào"
@@ -209,14 +209,14 @@ def test_allowed_emails(page, monkeypatch, allowed, user, ok, below_auth):
 
 
 def test_live_needs_a_key(page):
-    page.button("pick_realtime").click().run()
+    page.button("pick_live").click().run()
     assert not page.exception and not has_results(page)
     assert any("GEMINI_API_KEY" in c.value for c in page.caption)
 
 
 def test_finished_live_session_can_be_saved(page, database):
     page.secrets["GEMINI_API_KEY"] = "test"
-    page.button("pick_realtime").click().run()
+    page.button("pick_live").click().run()
     assert not page.exception and not has_results(page)
 
     page.session_state["live_active"] = True
@@ -244,7 +244,7 @@ def test_discard_removes_the_result_without_saving(page, database):
 def test_discard_live_result(page, database):
     from types import SimpleNamespace
     page.secrets["GEMINI_API_KEY"] = "test"
-    page.button("pick_realtime").click().run()
+    page.button("pick_live").click().run()
     page.session_state["live_job"] = SimpleNamespace(
         segments=[Segment(0, 0, 1, "Hi.", "Chào.")], done=True, untranslated=0, error="", id="live-1",
         saved=None, saved_name="", save_error="", chunks={}, transcript=[], pair=Pair("ja", "en"))
@@ -283,3 +283,25 @@ def test_saved_list_from_before_an_update_is_reloaded(page, database):
     page.run()
     assert not page.exception
     assert page.session_state["history"] == []
+
+
+def test_recording_starts_by_itself_but_upload_waits(page):
+    page.session_state["auto_start"] = True  # set by the recorder when it stops
+    page.run()
+    assert page.calls["transcribe"] == 0  # the upload tab is open
+
+    page.session_state["source"] = "record"
+    page.session_state["auto_start"] = True
+    page.run()
+    assert not page.exception and has_results(page)
+    assert page.calls["transcribe"] == 2
+    page.run()
+    assert page.calls["transcribe"] == 2
+
+
+def test_open_tab_is_marked_and_named(page):
+    for source, title in (("record", "Record"), ("live", "Real-time translation"), ("upload", "Upload a file")):
+        page.button(f"pick_{source}").click().run()
+        assert not page.exception
+        marked = [b.label for b in page.button if b.key.startswith("pick_") and b.proto.type == "primary"]
+        assert marked == [title]
