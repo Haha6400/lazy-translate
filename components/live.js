@@ -1,0 +1,436 @@
+// Streams the microphone to Gemini Live Translate and shows both languages as they arrive.
+// Python supplies a short-lived token when Start is pressed, and gets the transcript on Stop.
+
+const CHUNK_SAMPLES = 1600; // 100 ms at 16 kHz, as Gemini recommends
+const MAX_WAITING_CHUNKS = 300; // keep up to 30 s of speech while (re)connecting
+const MAX_FAILURES = 4;
+const SILENCE = new Int16Array(CHUNK_SAMPLES);
+
+// Runs on the audio thread: averages the microphone down to 16 kHz 16-bit samples.
+const WORKLET = `
+registerProcessor("pcm", class extends AudioWorkletProcessor {
+  constructor() { super(); this.out = new Int16Array(${CHUNK_SAMPLES}); this.n = 0; this.sum = 0; this.count = 0; this.phase = 0; }
+  process([input]) {
+    for (const sample of input[0] ?? []) {
+      this.sum += sample; this.count++; this.phase += 16000;
+      if (this.phase < sampleRate) continue;
+      this.phase -= sampleRate;
+      const value = Math.max(-1, Math.min(1, this.sum / this.count));
+      this.out[this.n++] = value * 32767; this.sum = this.count = 0;
+      if (this.n === this.out.length) { this.port.postMessage(this.out.slice()); this.n = 0; }
+    }
+    return true;
+  }
+});`;
+
+const ENDING = /[.!?…]["'”’)]*(?=\s|$)/gu;
+const isFinished = (text) => /[.!?…]["'”’)]*\s*$/u.test(text);
+const countWords = (text) => text.split(/\s+/u).filter(Boolean).length;
+
+// Split a stream into sentences. `marks` says when each part of the text arrived.
+function sentences({ text, marks }, includeUnfinished = true) {
+  const ends = [...text.matchAll(ENDING)].map((m) => m.index + m[0].length);
+  if (includeUnfinished && text.slice(ends.at(-1) ?? 0).trim()) ends.push(text.length);
+  const arrived = (at) => marks.findLast(([offset]) => offset <= at)?.[1] ?? 0;
+  let from = 0;
+  return ends.map((to) => {
+    const start = from + text.slice(from, to).search(/\S/u);
+    from = to;
+    return { text: text.slice(start, to), to, start: arrived(start), end: arrived(to - 1) };
+  });
+}
+
+// Pair English and Vietnamese sentences by length and timing. One sentence may be translated
+// as two or three, or the other way round. Returns groups as [en from, en to, vi from, vi to].
+const SHAPES = [[1, 1, 0], [1, 2, 1], [2, 1, 1], [2, 2, 1.5], [1, 3, 2], [3, 1, 2]];
+const WORD_RATIO = 1.3; // Vietnamese words (syllables) per English word
+const TYPICAL_DELAY = 3; // seconds
+
+export function align(en, vi, allEnglish = true) {
+  const best = Array.from({ length: en.length + 1 }, () => Array(vi.length + 1).fill(null));
+  best[0][0] = { cost: 0 };
+  for (let i = 0; i <= en.length; i++) {
+    for (let j = 0; j <= vi.length; j++) {
+      if (!best[i][j]) continue;
+      for (const [di, dj, penalty] of SHAPES) {
+        const x = i + di, y = j + dj;
+        if (x > en.length || y > vi.length) continue;
+        const total = (list, from, to) => list.slice(from, to).reduce((n, s) => n + countWords(s.text), 0);
+        const ratio = Math.log((total(vi, j, y) + 1) / (total(en, i, x) * WORD_RATIO + 1));
+        const delay = (vi[y - 1].end - en[x - 1].end - TYPICAL_DELAY) / 4;
+        const cost = best[i][j].cost + penalty + 4 * ratio ** 2 + delay ** 2;
+        if (!best[x][y] || cost < best[x][y].cost) best[x][y] = { cost, i, j };
+      }
+    }
+  }
+  let x = en.length, y = vi.length;
+  if (!allEnglish) { // the newest English may not be translated yet
+    for (let i = 0; i <= en.length; i++) {
+      if (best[i][y] && (!best[x][y] || best[i][y].cost < best[x][y].cost)) x = i;
+    }
+  }
+  if (!best[x][y]) return null;
+  const groups = [];
+  while (x || y) {
+    const { i, j } = best[x][y];
+    groups.unshift([i, x, j, y]);
+    [x, y] = [i, j];
+  }
+  return groups;
+}
+
+// Gemini sends the two languages as separate streams, with the translation running late.
+// Text is collected in a block, and leaves it as rows once both languages have caught up.
+export class Transcript {
+  rows = [];
+  block = null;
+
+  add(language, text, time) {
+    if (!this.block) {
+      if (!text.trim()) return;
+      this.block = { start: time, end: time, en: { text: "", marks: [] }, vi: { text: "", marks: [] } };
+    }
+    const stream = this.block[language];
+    stream.marks.push([stream.text.length, time]);
+    stream.text += text;
+    this.block.end = time;
+  }
+
+  // Move whatever is complete into rows. Returns true if anything changed.
+  settle(time) {
+    const block = this.block;
+    if (!block) return false;
+    const quiet = time - block.end;
+    const { en, vi } = block;
+    const matched = isFinished(en.text) && isFinished(vi.text)
+      && sentences(en).length === sentences(vi).length;
+    const both = en.text.trim() && vi.text.trim();
+    if ((matched && quiet > 0.8) || (both && quiet > 4) || quiet > 10) {
+      this.close();
+      return true;
+    }
+    return this.advance();
+  }
+
+  // During non-stop speech, finish the older rows and keep the newest, less certain ones open.
+  advance() {
+    const { en, vi } = this.block;
+    const from = sentences(en, false), to = sentences(vi, false);
+    if (to.length < 5) return false;
+    const groups = align(from, to, false)?.slice(0, -2);
+    if (!groups?.length) return false;
+    this.push(from, to, groups);
+    const [, lastEn, , lastVi] = groups.at(-1);
+    for (const [stream, cut] of [[en, from[lastEn - 1].to], [vi, to[lastVi - 1].to]]) {
+      const before = stream.marks.findLast(([offset]) => offset <= cut);
+      stream.marks = [[0, before[1]], ...stream.marks.filter(([offset]) => offset > cut)
+        .map(([offset, time]) => [offset - cut, time])];
+      stream.text = stream.text.slice(cut);
+    }
+    this.block.start = from[lastEn]?.start ?? this.block.end;
+    return true;
+  }
+
+  close() {
+    const block = this.block;
+    if (!block) return;
+    this.block = null;
+    const en = sentences(block.en), vi = sentences(block.vi);
+    const groups = en.length && vi.length ? align(en, vi) : null;
+    if (groups) this.push(en, vi, groups);
+    else this.rows.push({ start: block.start, end: block.end, en: block.en.text.trim(), vi: block.vi.text.trim() });
+  }
+
+  push(en, vi, groups) {
+    const join = (list) => list.map((s) => s.text).join(" ");
+    for (const [i, x, j, y] of groups) {
+      this.rows.push({ start: en[i].start, end: Math.max(en[x]?.start ?? en[x - 1].end, en[i].start),
+        en: join(en.slice(i, x)), vi: join(vi.slice(j, y)) });
+    }
+  }
+}
+
+const clock = (seconds) => {
+  const s = Math.floor(seconds), pad = (n) => String(n).padStart(2, "0");
+  return (s >= 3600 ? `${Math.floor(s / 3600)}:` : "") + `${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+};
+
+const toBase64 = (samples) => {
+  let binary = "";
+  for (const byte of new Uint8Array(samples.buffer)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+};
+
+class Live {
+  state = "idle"; // idle -> starting -> live -> stopping -> idle
+
+  constructor(root) {
+    this.root = root;
+    this.$ = (name) => root.querySelector(`.${name}`);
+    this.$("start").onclick = () => this.start();
+    this.$("stop").onclick = () => this.stop();
+    this.warn = (event) => event.preventDefault();
+  }
+
+  // Called by Streamlit on every rerun.
+  update({ data, setTriggerValue }) {
+    this.send = setTriggerValue;
+    const session = data?.session;
+    if (this.state === "idle" && data?.active) this.send("done", { id: session?.id, rows: [] }); // the page lost it
+    if (this.state !== "starting" || this.session || session?.id !== this.id) return;
+    if (session.error) return this.finish(session.error);
+    this.session = session;
+    this.connect();
+  }
+
+  async start() {
+    if (this.state !== "idle") return;
+    this.state = "starting";
+    this.id = crypto.randomUUID();
+    this.session = this.socket = null;
+    this.sockets = new Set();
+    this.waiting = [];
+    this.failures = 0;
+    this.transcript = new Transcript();
+    this.$("rows").replaceChildren();
+    this.$("rows").hidden = this.$("error").hidden = true;
+    this.$("audio").hidden = true;
+    this.show("Allow the microphone…");
+    try {
+      this.context = new AudioContext(); // must be created inside the click
+      this.stream = await navigator.mediaDevices.getUserMedia(
+        { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+      await this.context.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      await this.context.resume();
+    } catch (error) {
+      return this.finish(error?.name === "NotAllowedError"
+        ? "Microphone access is blocked. Allow it in your browser's site settings, then try again."
+        : "The microphone couldn't be started. Check that one is connected and not in use.", false);
+    }
+    const node = new AudioWorkletNode(this.context, "pcm");
+    node.port.onmessage = ({ data }) => this.onAudio(data);
+    this.context.createMediaStreamSource(this.stream).connect(node);
+    node.connect(this.context.destination); // outputs silence; keeps the node running
+    this.context.onstatechange = () => {
+      if (this.state === "live" && this.context.state !== "running") this.context.resume().catch(() => {});
+    };
+    this.stream.getAudioTracks()[0].onended = () => this.stop("The microphone was disconnected.");
+    this.startedAt = performance.now();
+    this.record();
+    navigator.wakeLock?.request("screen").then((lock) => { this.lock = lock; }).catch(() => {});
+    addEventListener("beforeunload", this.warn);
+    this.timer = setInterval(() => this.tick(), 250);
+    this.show("Connecting…");
+    this.send("start", this.id); // Python answers through update()
+  }
+
+  now() { return (performance.now() - this.startedAt) / 1000; }
+
+  record() {
+    this.parts = [];
+    const type = ["audio/mp4;codecs=mp4a.40.2", "audio/mp4"].find((t) => globalThis.MediaRecorder?.isTypeSupported(t));
+    if (!type) return; // no .m4a support in this browser
+    try {
+      this.recorder = new MediaRecorder(this.stream, { mimeType: type, audioBitsPerSecond: 64000 });
+      this.recorder.ondataavailable = ({ data }) => data.size && this.parts.push(data);
+      this.recorder.start(5000);
+    } catch { this.recorder = null; }
+  }
+
+  onAudio(samples) {
+    if (this.state !== "starting" && this.state !== "live") return;
+    this.waiting.push(samples);
+    if (this.waiting.length > MAX_WAITING_CHUNKS) this.waiting.shift();
+    this.flush();
+  }
+
+  flush() {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    for (const samples of this.waiting.splice(0)) this.sendAudio(this.socket, samples);
+  }
+
+  sendAudio(socket, samples) {
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify(
+      { realtimeInput: { audio: { data: toBase64(samples), mimeType: "audio/pcm;rate=16000" } } }));
+  }
+
+  connect() {
+    this.connecting = true;
+    const socket = new WebSocket(`${this.session.url}?access_token=${encodeURIComponent(this.session.token)}`);
+    socket.binaryType = "arraybuffer"; // Gemini sends JSON in binary frames
+    this.sockets.add(socket);
+    const heard = new Set(); // languages this connection has sent
+    const giveUp = setTimeout(() => socket.close(), 15000);
+    socket.onopen = () => socket.send(JSON.stringify({ setup: this.session.setup }));
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data));
+      if (message.setupComplete) {
+        clearTimeout(giveUp);
+        this.connecting = false;
+        const old = this.socket;
+        this.socket = socket; // speech goes to the new connection from here on
+        if (old?.readyState === WebSocket.OPEN) {
+          const silence = setInterval(() => this.sendAudio(old, SILENCE), 100);
+          setTimeout(() => { clearInterval(silence); old.close(); }, 6000); // let it finish its last sentence
+        }
+        if (this.state === "starting") this.state = "live";
+        this.flush();
+      }
+      const content = message.serverContent;
+      if (content?.inputTranscription?.text) this.onText("en", content.inputTranscription.text, heard);
+      if (content?.outputTranscription?.text) this.onText("vi", content.outputTranscription.text, heard);
+      if (message.goAway && socket === this.socket && !this.connecting && this.state === "live") this.connect();
+    };
+    socket.onclose = () => {
+      clearTimeout(giveUp);
+      this.sockets.delete(socket);
+      const current = socket === this.socket;
+      if (current) this.socket = null;
+      else if (this.socket || !this.connecting) return; // an old connection that was replaced
+      this.connecting = false;
+      if (this.state !== "live" && this.state !== "starting") return;
+      if (++this.failures >= MAX_FAILURES) {
+        this.stop("The connection to Gemini was lost. Its usage limit may be reached; try again later.");
+        return;
+      }
+      setTimeout(() => {
+        if ((this.state === "live" || this.state === "starting") && !this.socket && !this.connecting) this.connect();
+      }, 500 * 2 ** this.failures);
+    };
+  }
+
+  onText(language, text, heard) {
+    if (this.state === "idle") return;
+    this.failures = 0;
+    this.lastText = performance.now();
+    // A new connection starts without a space, so don't glue it to the last word.
+    this.transcript.add(language, heard.has(language) ? text : ` ${text.trimStart()}`, this.now());
+    heard.add(language);
+    this.draw();
+  }
+
+  tick() {
+    if (this.transcript.settle(this.now())) this.draw();
+    if (this.state === "live") this.show(this.socket ? `Listening · ${clock(this.now())}` : "Reconnecting…");
+    if (this.state === "live" && this.now() > this.session.maxMinutes * 60) {
+      this.stop(`Stopped after ${this.session.maxMinutes} minutes, the longest session allowed.`);
+    }
+    if (this.state === "stopping") {
+      const now = performance.now(), waited = now - this.stoppedAt;
+      const quiet = now - Math.max(this.lastText ?? 0, this.stoppedAt);
+      if (quiet > 3000 || waited > 12000 || (!this.sockets.size && !this.connecting)) this.finish(this.reason);
+    }
+  }
+
+  draw() {
+    const box = this.$("rows"), { rows, block } = this.transcript;
+    const follow = box.hidden || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.hidden = false;
+    // Finished rows never change, so only the growing block is redrawn.
+    this.pending?.remove();
+    while (box.children.length < rows.length) box.append(this.row(rows[box.children.length]));
+    this.pending = block ? this.row({ start: block.start, en: block.en.text, vi: block.vi.text }) : null;
+    if (this.pending) box.append(this.pending);
+    if (follow) box.scrollTop = box.scrollHeight;
+  }
+
+  row({ start, en, vi }) {
+    const row = document.createElement("div");
+    row.className = "row";
+    for (const [name, text, lang] of [["time", clock(start)], ["en", en, "en"], ["vi", vi || "…", "vi"]]) {
+      const cell = document.createElement("div");
+      cell.className = name;
+      cell.textContent = text;
+      if (lang) cell.lang = lang;
+      row.append(cell);
+    }
+    return row;
+  }
+
+  // Stop listening, then wait for the last words to be translated.
+  stop(reason = "") {
+    if (this.state !== "live" && this.state !== "starting") return;
+    this.state = "stopping";
+    this.reason = reason;
+    this.stoppedAt = performance.now();
+    this.releaseMicrophone();
+    this.show("Finishing the last sentence…");
+    this.flush();
+    // Gemini only keeps translating while audio arrives, so send silence until it has caught up.
+    this.silence = setInterval(() => this.sendAudio(this.socket, SILENCE), 100);
+  }
+
+  releaseMicrophone() {
+    const { recorder, parts } = this;
+    this.recorder = null;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.onstop = () => this.offerAudio(new Blob(parts, { type: "audio/mp4" }));
+      recorder.stop();
+    }
+    this.stream?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    this.context?.close().catch(() => {});
+    this.lock?.release().catch(() => {});
+    this.stream = this.context = this.lock = null;
+  }
+
+  offerAudio(blob) {
+    if (!blob.size) return;
+    const link = this.$("audio");
+    if (link.href) URL.revokeObjectURL(link.href);
+    link.href = URL.createObjectURL(blob);
+    link.download = "live-session.m4a";
+    link.hidden = false;
+  }
+
+  finish(error = "", tellPython = true) {
+    clearInterval(this.timer);
+    clearInterval(this.silence);
+    removeEventListener("beforeunload", this.warn);
+    this.releaseMicrophone();
+    this.state = "idle";
+    for (const socket of this.sockets) socket.close();
+    this.socket = null;
+    this.transcript.close();
+    const { rows } = this.transcript;
+    this.pending = null;
+    this.$("rows").replaceChildren();
+    this.$("rows").hidden = true; // Python shows the finished transcript below
+    this.$("error").textContent = error || (tellPython && !rows.length ? "No speech was heard." : "");
+    this.$("error").hidden = !this.$("error").textContent;
+    this.show("");
+    if (tellPython) this.send("done", { id: this.id, rows });
+  }
+
+  show(status) {
+    this.$("status").textContent = status;
+    this.$("start").hidden = this.state !== "idle";
+    this.$("stop").hidden = this.state === "idle";
+    this.$("stop").disabled = this.state !== "live";
+  }
+
+  // The page was closed or another button was chosen: never leave the microphone on.
+  abandon() {
+    if (this.state === "idle") return;
+    this.state = "idle";
+    clearInterval(this.timer);
+    clearInterval(this.silence);
+    removeEventListener("beforeunload", this.warn);
+    this.recorder = null;
+    this.releaseMicrophone();
+    for (const socket of this.sockets) socket.close();
+  }
+}
+
+const instances = new WeakMap();
+
+export default function (component) {
+  const root = component.parentElement;
+  if (!instances.has(root)) instances.set(root, new Live(root));
+  const live = instances.get(root);
+  live.update(component);
+  // Streamlit may also clean up between reruns, so check that the element is really gone.
+  return () => setTimeout(() => { if (!root.isConnected) live.abandon(); }, 300);
+}

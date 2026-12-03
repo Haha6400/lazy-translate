@@ -20,6 +20,16 @@ DATABASE_URL = "postgresql://..."   # optional, for saving transcripts
 
 To save transcripts, create a free [Neon](https://neon.com) project, click **Connect** and copy the connection string. The app creates its own table. Saving also needs sign-in, below. Without them, everything else still works.
 
+### Real-time translation
+
+Create a key in [Google AI Studio](https://aistudio.google.com/apikey) and add it to the secrets, above `[auth]`:
+
+```toml
+GEMINI_API_KEY = "..."
+```
+
+The browser streams the microphone straight to Gemini with a short-lived token; the key stays on the server. On the free tier, Google may use the audio and text to improve its products.
+
 ### Sign-in with Google
 
 Each account sees only its own saved transcripts.
@@ -41,6 +51,7 @@ server_metadata_url = "https://accounts.google.com/.well-known/openid-configurat
 
 ```sh
 .venv/bin/python -m streamlit run app.py   # start the app
+node --test tests/live.test.mjs            # test the live transcript logic
 .venv/bin/python -m pytest                 # run the tests; no Groq calls
 TEST_DATABASE_URL=postgresql://... .venv/bin/python -m pytest   # also test storage, on a spare database
 ```

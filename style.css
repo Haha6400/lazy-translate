@@ -31,10 +31,12 @@
 .hero .facts { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem 2rem; margin: 0.75rem 0 1.5rem; }
 
 /* Buttons */
-[data-testid="stButton"] button, [data-testid="stDownloadButton"] button {
+[data-testid="stButton"] button, [data-testid="stDownloadButton"] button,
+[data-testid="stPopover"] button {
   border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 600;
 }
-[data-testid="stButton"] button p, [data-testid="stDownloadButton"] button p { font-weight: 600; }
+[data-testid="stButton"] button p, [data-testid="stDownloadButton"] button p,
+[data-testid="stPopover"] button p { font-weight: 600; }
 .st-key-pick_upload button, .st-key-go button, .st-key-sign_in button {
   background: var(--ink); border: 1px solid var(--ink); color: #fff;
 }
@@ -43,10 +45,10 @@
 }
 .st-key-pick_record button { background: #fff; border: 1px solid var(--ink); color: var(--ink); }
 .st-key-pick_record button:hover { background: var(--card); border-color: var(--ink); color: var(--ink); }
-.st-key-pick_realtime button, .st-key-pick_realtime button:disabled {
-  background: #fff; border: 1px solid #fff; color: var(--muted);
-}
-.st-key-pick_upload button:disabled, .st-key-pick_record button:disabled, .st-key-go button:disabled {
+.st-key-pick_realtime button { background: #fff; border: 1px solid #fff; color: var(--ink); }
+.st-key-pick_realtime button:hover { background: var(--card); border-color: var(--card); color: var(--ink); }
+.st-key-pick_upload button:disabled, .st-key-pick_record button:disabled,
+.st-key-pick_realtime button:disabled, .st-key-go button:disabled {
   opacity: 0.45;
 }
 

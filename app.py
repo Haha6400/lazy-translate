@@ -8,13 +8,21 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-from core import storage
+from core import live, storage
 from core.audio import prepare
 from core.export import clock, text_of, to_srt, to_txt
 from core.groq_api import make_client
 from core.models import AppError, Segment
 from core.transcribe import join_sentences, transcribe
 from core.translate import translate
+
+HERE = Path(__file__).parent
+live_component = st.components.v2.component(
+    "live_translation",
+    html=(HERE / "components/live.html").read_text(),
+    css=(HERE / "components/live.css").read_text(),
+    js=(HERE / "components/live.js").read_text(),
+)
 
 
 @dataclass
@@ -186,7 +194,8 @@ def show_picker(running: bool) -> None:
         st.button("Upload a file", key="pick_upload", on_click=pick, args=("upload",),
                   disabled=running)
         st.button("Record", key="pick_record", on_click=pick, args=("record",), disabled=running)
-        st.button("Real-time translation (coming soon)", key="pick_realtime", disabled=True)
+        st.button("Real-time translation", key="pick_realtime", on_click=pick, args=("live",),
+                  disabled=running)
     st.html("""
         <div class="hero"><div class="facts">
           <span>Up to 2 hours</span><span>Text and subtitles</span><span>Saved only if you choose</span>
@@ -201,11 +210,11 @@ def pick(source: str) -> None:
 def choose_audio(running: bool):
     """Return the audio from the chosen source, and a name for its downloads."""
     source = st.session_state.setdefault("source", "upload")
-    # Both are always drawn and one is hidden, because Streamlit forgets inputs that aren't drawn.
-    hidden = "record" if source == "upload" else "upload"
-    # Hide Streamlit's wrapper around it too, or the empty wrapper leaves a gap in the card.
-    st.html(f"""<style>[data-testid="stLayoutWrapper"]:has(> .st-key-{hidden}_panel)
-                {{ display: none; }}</style>""")
+    # Both are always drawn and only one is shown, because Streamlit forgets inputs that aren't drawn.
+    # Hide Streamlit's wrapper around them too, or the empty wrapper leaves a gap in the card.
+    for panel in {"upload", "record"} - {source}:
+        st.html(f"""<style>[data-testid="stLayoutWrapper"]:has(> .st-key-{panel}_panel)
+                    {{ display: none; }}</style>""")
     with st.container(key="upload_panel"):
         st.html('<div class="card-label">Upload a file</div>')
         upload = st.file_uploader("English recording (.m4a, up to 200 MB and 2 hours)",
@@ -225,6 +234,53 @@ def choose_audio(running: bool):
     return upload, Path(upload.name).stem if upload else ""
 
 
+def ask_terms(disabled: bool) -> str:
+    return st.text_input(
+        "Key terms (optional)", key="terms", max_chars=400, disabled=disabled,
+        placeholder="machine learning, neural network, Ada Lovelace",
+        help="Names and technical words from the recording. They help it spell them correctly. "
+             "Only list words that are really spoken.",
+    ).strip()
+
+
+def live_started() -> None:
+    """Start was pressed and the microphone is on: give the browser a token."""
+    session = {"id": st.session_state.live.start}
+    try:
+        session |= live.create_session(secret("GEMINI_API_KEY"), st.session_state.get("terms", "").strip())
+    except AppError as error:
+        session["error"] = str(error)
+    st.session_state.live_session = session
+    st.session_state.live_active = True
+
+
+def live_done() -> None:
+    result = st.session_state.live.done or {}
+    segments = live.to_segments(result.get("rows"))
+    if segments:
+        st.session_state.live_job = Job(segments=segments)
+    st.session_state.live_session = None
+    st.session_state.live_active = False
+
+
+def show_live() -> tuple[Job | None, str]:
+    """Draw the real-time panel. Returns the last finished session, if there is one."""
+    active = st.session_state.get("live_active", False)
+    running = st.session_state.get("running", False)
+    st.html('<div class="card-label">Real-time translation</div>')
+    if not secret("GEMINI_API_KEY"):
+        st.caption("To use real-time translation, add GEMINI_API_KEY to the app's secrets.")
+        return None, ""
+    terms = ask_terms(disabled=active or running)
+    live_component(
+        key="live", data={"session": st.session_state.get("live_session"), "active": active},
+        on_start_change=live_started, on_done_change=live_done,
+    )
+    st.caption("Your microphone is sent to Google Gemini while this is on. On its free tier, Google may "
+               "use it to improve its products, so ask the people you record first. Keep this page open. Save or download the result before starting again.")
+    return None if active else st.session_state.get("live_job"), terms
+
+
 def start() -> None:
     st.session_state.running = True
 
@@ -241,6 +297,15 @@ def save(job: Job, default_name: str) -> None:
         st.session_state.pop("history", None)  # reload the list
 
 
+def discard(job: Job) -> None:
+    """Forget an unsaved result. An uploaded or recorded file stays, so it can be run again."""
+    jobs = st.session_state.get("jobs", {})
+    for key in [k for k, j in jobs.items() if j is job]:
+        del jobs[key]
+    if st.session_state.get("live_job") is job:
+        st.session_state.live_job = None
+
+
 def show_save(job: Job, default_name: str) -> None:
     if not secret("DATABASE_URL") or not user_id():
         st.caption("To save transcripts here, set up sign-in and DATABASE_URL in the app's secrets.")
@@ -252,6 +317,9 @@ def show_save(job: Job, default_name: str) -> None:
         st.text_input("Name", value=job.saved_name or default_name, max_chars=100,
                       key=f"name-{job.id}")
         st.button("Save", key="save", on_click=save, args=(job, default_name))
+        with st.popover("Discard", key="discard_menu"):
+            st.write("Remove this result without saving it? This can't be undone.")
+            st.button("Discard result", key="discard", on_click=discard, args=(job,))
     if job.save_error:
         st.error(job.save_error)
 
@@ -299,8 +367,8 @@ def open_saved(item: storage.Saved) -> None:
             st.write("This can't be undone.")
             if st.button("Delete permanently", key="delete"):
                 storage.delete(url, user_id(), item.id)
-                for job in st.session_state.get("jobs", {}).values():
-                    if job.id == item.id:
+                for job in [*st.session_state.get("jobs", {}).values(), st.session_state.get("live_job")]:
+                    if job and job.id == item.id:
                         job.saved = None  # so it can be saved again
                 st.session_state.pop("history", None)
                 st.rerun()
@@ -310,21 +378,22 @@ def open_saved(item: storage.Saved) -> None:
 
 def main() -> None:
     st.set_page_config(page_title="Lazy Translate", page_icon="🎧")
-    st.html(Path(__file__).parent / "style.css")
+    st.html(HERE / "style.css")
     running = st.session_state.get("running", False)
     if secret("auth"):
         if not user_id():
             show_hero()
             show_sign_in()
             return
-        show_account(running)
+        show_account(running or st.session_state.get("live_active", False))
         if not is_allowed():
             st.error("This account doesn't have access to the app.")
             return
+    locked = running or st.session_state.get("live_active", False)
     show_hero()
-    show_picker(running)
+    show_picker(locked)
     translator = st.container()
-    show_history(running)  # drawn first, so it stays visible during a long translation
+    show_history(locked)  # drawn first, so it stays visible during a long translation
     with translator:
         show_translator(running)
 
@@ -332,16 +401,16 @@ def main() -> None:
 def show_translator(running: bool) -> None:
     with st.container(key="input_card"):
         audio, name = choose_audio(running)
-        if not audio:
+        if st.session_state.source == "live":
+            (job, terms), name = show_live(), "Live session"
+        elif audio:
+            terms = ask_terms(disabled=running)
+            job = get_job(audio, terms)
+        else:
+            job = None
+        if not job:
             st.session_state.running = False
             return
-        terms = st.text_input(
-            "Key terms (optional)", key="terms", max_chars=400, disabled=running,
-            placeholder="machine learning, neural network, Ada Lovelace",
-            help="Names and technical words from the recording. They help it spell them correctly. "
-                 "Only list words that are really spoken.",
-        ).strip()
-        job = get_job(audio, terms)
         if not job.done:
             label = ("Retry translation" if job.segments
                      else "Continue" if job.chunks else "Transcribe and translate")

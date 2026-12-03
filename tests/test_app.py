@@ -203,3 +203,48 @@ def test_allowed_emails(page, monkeypatch, allowed, user, ok, below_auth):
     assert ("Transcribe and translate" in labels(page)) == ok
     assert bool(page.error) != ok
     assert "Sign out" in labels(page)
+
+
+def test_live_needs_a_key(page):
+    page.button("pick_realtime").click().run()
+    assert not page.exception and not has_results(page)
+    assert any("GEMINI_API_KEY" in c.value for c in page.caption)
+
+
+def test_finished_live_session_can_be_saved(page, database):
+    page.secrets["GEMINI_API_KEY"] = "test"
+    page.button("pick_realtime").click().run()
+    assert not page.exception and not has_results(page)
+
+    page.session_state["live_active"] = True
+    page.run()
+    assert all(page.button(k).disabled for k in ("pick_upload", "pick_record", "sign_out"))
+
+    from types import SimpleNamespace
+    page.session_state["live_active"] = False
+    page.session_state["live_job"] = SimpleNamespace(
+        segments=[Segment(0, 0, 1, "Hi.", "Chào.")], done=True, untranslated=0, error="", id="live-1",
+        saved=None, saved_name="", save_error="", chunks={})
+    page.run()
+    assert not page.exception and has_results(page)
+    page.button("save").click().run()
+    assert [name for name, _ in database.values()] == ["Live session"]
+
+
+def test_discard_removes_the_result_without_saving(page, database):
+    start_button(page).click().run()
+    page.button("discard").click().run()
+    assert not page.exception and not has_results(page) and not database
+    assert start_button(page).label == "Transcribe and translate"  # the file is still there
+
+
+def test_discard_live_result(page, database):
+    from types import SimpleNamespace
+    page.secrets["GEMINI_API_KEY"] = "test"
+    page.button("pick_realtime").click().run()
+    page.session_state["live_job"] = SimpleNamespace(
+        segments=[Segment(0, 0, 1, "Hi.", "Chào.")], done=True, untranslated=0, error="", id="live-1",
+        saved=None, saved_name="", save_error="", chunks={})
+    page.run()
+    page.button("discard").click().run()
+    assert not page.exception and not has_results(page) and not database

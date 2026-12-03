@@ -7,6 +7,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 **In the first version**
 - Upload one `.m4a` file, up to 200 MB and 2 hours
 - Or record in the browser, best for up to about 20 minutes
+- Or translate live while speaking, up to 2 hours
 - Optional key terms (names, technical words) to improve accuracy
 - English transcript with timestamps
 - Vietnamese translation, aligned to the transcript
@@ -14,7 +15,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 - Save transcripts with their translations, then open or delete them later
 - Sign-in with Google; each account has its own saved transcripts
 
-**Not in the first version:** speaker names, live transcription, other languages.
+**Not in the first version:** speaker names, other languages.
 
 ## 2. Key decisions
 
@@ -25,6 +26,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 | Speech to text | Groq API, `whisper-large-v3` | Made fewer mistakes than the faster `turbo` version on a real recording. Running Whisper on Streamlit's shared, memory-limited servers would be slow and could crash |
 | Translation | Groq API, `openai/gpt-oss-120b` | Same account and key as transcription. Quality is checked in phase 1 before anything is built on it |
 | Sign-in | Google, through Streamlit's `st.login` | No passwords to store. It comes before uploading, because signing in reloads the page |
+| Real-time translation | Gemini Live API, `gemini-4-live-translate` | Made for live speech translation and returns text in both languages. Groq's Whisper isn't a live service |
 | Storage | Neon (free Postgres), only when the user clicks **Save** | Streamlit Cloud's disk can be wiped at any time. Neon wakes by itself after being idle. Only text is stored, never audio |
 
 If the Vietnamese isn't good enough, switch translation to a Gemini Flash model. Only `translate.py` and one secret change. On Gemini's free tier, Google may use submitted content to improve its products.
@@ -48,6 +50,7 @@ Browser <── transcript, translation, downloads
 lazy-translate/
 ├── app.py                  # FE: the Streamlit page
 ├── style.css               # page design
+├── components/live.*       # real-time panel (JavaScript, HTML, CSS)
 ├── core/                   # BE: no Streamlit imports, so it is easy to test
 │   ├── models.py           # Segment and error types
 │   ├── groq_api.py         # retries and readable errors
@@ -55,6 +58,7 @@ lazy-translate/
 │   ├── transcribe.py
 │   ├── translate.py
 │   ├── export.py
+│   ├── live.py             # Gemini tokens for the browser
 │   └── storage.py          # saved transcripts in Postgres
 ├── tests/
 ├── .streamlit/
@@ -119,7 +123,14 @@ class Segment:
 - Saving the same transcript again replaces it, so a retry never makes duplicates.
 - If the database is unreachable, transcribing and downloading still work.
 
-### 4.6 Errors and limits
+### 4.6 `live.py` and `components/live.js`: real-time translation
+- **Start** asks Python for a token that only works for English-to-Vietnamese translation. The API key never reaches the browser.
+- The browser sends 16 kHz audio to Gemini and shows both languages as they arrive. It reconnects by itself, because Gemini closes connections after about 10 minutes.
+- The two languages arrive as separate streams. Sentences are paired by length and timing, and one sentence can match two or three. The newest ones stay open until the translation has caught up.
+- After **Stop**, the browser sends silence for a few seconds, because Gemini only finishes translating while audio is arriving.
+- On **Stop**, the rows go back to Python and use the same view, downloads and saving as other results. Missing translations can be filled in through Groq.
+
+### 4.7 Errors and limits
 
 | Problem | What the app does |
 |---|---|
@@ -142,7 +153,7 @@ One page, usable on a phone.
 ```text
                  ● LAZY TRANSLATE
          English audio, in Vietnamese.
-   [ Upload a file ] [ Record ] [ Real-time (soon) ]
+   [ Upload a file ] [ Record ] [ Real-time ]
 ┌──────────────────────────────────────────────┐
 │ UPLOAD A FILE  (or RECORD)                   │
 │ [ file uploader, or microphone ]             │
@@ -170,7 +181,7 @@ One page, usable on a phone.
 **Streamlit details**
 - Streamlit reruns the script on every click. Keep results in `st.session_state`, keyed by a hash of the file, so switching tabs or downloading never repeats API calls.
 - Save each finished chunk and batch there too, so a retry continues where it stopped.
-- Use `st.file_uploader(type=["m4a"])`, `st.audio`, `st.progress`, `st.tabs` and `st.download_button`. No custom JavaScript.
+- Use `st.file_uploader(type=["m4a"])`, `st.audio`, `st.progress`, `st.tabs` and `st.download_button`. Custom JavaScript only for the real-time panel.
 - Colors and fonts are in `.streamlit/config.toml`; the rest of the design is in `style.css`. It relies on Streamlit's internal element names, so check the page after upgrading Streamlit.
 - Record with `st.audio_input` (16 kHz WAV, about 2 MB per minute). The audio is only sent when recording stops, so closing the page early loses it. Offer the recording as a download, since nothing is stored.
 
@@ -206,7 +217,6 @@ One page, usable on a phone.
 
 ## 9. Possible later additions
 
-- Real-time translation while speaking; its button is already on the page, disabled
 - More formats (`.mp3`, `.wav`); ffmpeg already handles them
 - Editing the transcript before translating
 - A Vietnamese summary
