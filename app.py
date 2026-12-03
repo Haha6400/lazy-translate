@@ -364,7 +364,8 @@ def show_history(running: bool) -> None:
     with st.container(key="history_card"):
         st.html('<div class="card-label">Saved transcripts</div>')
         try:
-            if "history" not in st.session_state:
+            # After an update, an open page can still hold entries made by the previous version.
+            if not all(isinstance(i, storage.Saved) for i in st.session_state.get("history", [None])):
                 st.session_state.history = storage.list_saved(url, user_id())
         except AppError as error:
             st.error(str(error))

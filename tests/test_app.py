@@ -273,3 +273,13 @@ def test_japanese_can_be_translated_twice_but_transcribed_once(page, database):
     page.session_state["target-ja"] = "vi"
     page.run()
     assert has_results(page)  # the first translation is still there
+
+
+def test_saved_list_from_before_an_update_is_reloaded(page, database):
+    # An open page keeps its session when the app is updated, so it can hold objects of the old class.
+    from types import SimpleNamespace
+    page.session_state["history"] = [SimpleNamespace(
+        id="old", name="Old", duration=60, created_at=datetime(2026, 12, 3, tzinfo=UTC))]
+    page.run()
+    assert not page.exception
+    assert page.session_state["history"] == []
