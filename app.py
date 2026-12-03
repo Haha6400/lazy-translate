@@ -25,6 +25,18 @@ live_component = st.components.v2.component(
     js=(HERE / "components/live.js").read_text(),
 )
 
+# Streamlit can only set the browser tab icon. For the phone's home screen, replace the icon link
+# of the page. On Community Cloud the app runs in a frame, so the link is in the parent page.
+PHONE_ICON = """<script>
+try {
+  const page = window.parent.document;
+  const link = page.querySelector('link[rel="apple-touch-icon"]') ?? page.createElement("link");
+  link.rel = "apple-touch-icon";
+  link.href = new URL("app/static/icon.png", document.baseURI).href;
+  page.head.append(link);
+} catch { /* not allowed here: the default icon stays */ }
+</script>"""
+
 
 @dataclass
 class Job:
@@ -411,8 +423,9 @@ def open_saved(item: storage.Saved) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Lazy Translate", page_icon="🎧")
+    st.set_page_config(page_title="Lazy Translate", page_icon=str(HERE / "static/icon.png"))
     st.html(HERE / "style.css")
+    st.html(PHONE_ICON, unsafe_allow_javascript=True)
     running = st.session_state.get("running", False)
     if secret("auth"):
         if not user_id():
