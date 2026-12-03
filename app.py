@@ -1,11 +1,14 @@
 import hashlib
 import re
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+from core import storage
 from core.audio import prepare
 from core.export import clock, text_of, to_srt, to_txt
 from core.groq_api import make_client
@@ -20,6 +23,10 @@ class Job:
     chunks: dict[int, list[Segment]] = field(default_factory=dict)
     segments: list[Segment] = field(default_factory=list)  # set once transcription is complete
     error: str = ""
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    saved: int | None = None  # how many lines were untranslated when last saved
+    saved_name: str = ""
+    save_error: str = ""
 
     @property
     def untranslated(self) -> int:
@@ -38,15 +45,17 @@ def get_job(audio, terms: str) -> Job:
     return jobs.setdefault((hashes[audio.file_id], terms), Job())
 
 
-def api_key() -> str:
+def secret(name: str) -> str:
     try:
-        return st.secrets["GROQ_API_KEY"]
+        return st.secrets[name]
     except (KeyError, FileNotFoundError):
-        raise AppError("GROQ_API_KEY is missing from the app's secrets.") from None
+        return ""
 
 
 def run(job: Job, audio, terms: str, results) -> None:
-    client = make_client(api_key())
+    if not secret("GROQ_API_KEY"):
+        raise AppError("GROQ_API_KEY is missing from the app's secrets.")
+    client = make_client(secret("GROQ_API_KEY"))
     progress = st.progress(0.0, "Preparing the audio…")
 
     if not job.segments:
@@ -105,9 +114,10 @@ def show_one_language(segments: list[Segment], language: str) -> None:
         f"**{plain(clock(s.start))}** {plain(text_of(s, language))}" for s in segments))
 
 
-def show_results(segments: list[Segment], name: str) -> None:
+def show_results(segments: list[Segment], name: str, key: str) -> None:
     def download(label, data, filename, mime="text/plain"):
-        st.download_button(label, data.encode("utf-8"), filename, mime, on_click="ignore")
+        st.download_button(label, data.encode("utf-8"), filename, mime, on_click="ignore",
+                           key=f"{key}-{label}")
 
     both, english, vietnamese = st.tabs(["Side by side", "English", "Vietnamese"])
     with both:
@@ -123,23 +133,54 @@ def show_results(segments: list[Segment], name: str) -> None:
             show_one_language(segments, language)
 
 
+def show_hero(running: bool) -> None:
+    st.html("""
+        <div class="hero">
+          <div class="eyebrow">Lazy Translate</div>
+          <h1>English audio, <em>in Vietnamese.</em></h1>
+          <p class="lead">Upload a recording or use your microphone. Get the English transcript
+          and the Vietnamese translation side by side, ready to download.</p>
+        </div>
+    """)
+    with st.container(horizontal=True, horizontal_alignment="center", key="picker"):
+        st.button("Upload a file", key="pick_upload", on_click=pick, args=("upload",),
+                  disabled=running)
+        st.button("Record", key="pick_record", on_click=pick, args=("record",), disabled=running)
+        st.button("Real-time translation (coming soon)", key="pick_realtime", disabled=True)
+    st.html("""
+        <div class="hero"><div class="facts">
+          <span>Up to 2 hours</span><span>Text and subtitles</span><span>Saved only if you choose</span>
+        </div></div>
+    """)
+
+
+def pick(source: str) -> None:
+    st.session_state.source = source
+
+
 def choose_audio(running: bool):
-    """Return the audio from the open tab, and a name for its downloads."""
-    # Both tabs are always drawn, because Streamlit forgets inputs that aren't.
-    upload_tab, record_tab = st.tabs(["Upload a file", "Record"], key="source", on_change="rerun")
-    with upload_tab:
-        upload = st.file_uploader("Recording (.m4a, up to 200 MB and 2 hours)", type=["m4a"],
-                                  key="upload", disabled=running)
+    """Return the audio from the chosen source, and a name for its downloads."""
+    source = st.session_state.setdefault("source", "upload")
+    # Both are always drawn and one is hidden, because Streamlit forgets inputs that aren't drawn.
+    hidden = "record" if source == "upload" else "upload"
+    # Hide Streamlit's wrapper around it too, or the empty wrapper leaves a gap in the card.
+    st.html(f"""<style>[data-testid="stLayoutWrapper"]:has(> .st-key-{hidden}_panel)
+                {{ display: none; }}</style>""")
+    with st.container(key="upload_panel"):
+        st.html('<div class="card-label">Upload a file</div>')
+        upload = st.file_uploader("English recording (.m4a, up to 200 MB and 2 hours)",
+                                  type=["m4a"], key="upload", disabled=running)
         if upload:
             st.audio(upload, format="audio/mp4")
-    with record_tab:
-        recording = st.audio_input("Record in English", key="recording", disabled=running)
+    with st.container(key="record_panel"):
+        st.html('<div class="card-label">Record</div>')
+        recording = st.audio_input("Speak in English", key="recording", disabled=running)
         st.caption("Best for up to 20 minutes. Keep this page open and your screen on: "
                    "the recording is only sent when you stop.")
         if recording:
             st.download_button("Download recording (.wav)", recording, "recording.wav",
                                "audio/wav", on_click="ignore")
-    if record_tab.open:
+    if source == "record":
         return recording, "recording"
     return upload, Path(upload.name).stem if upload else ""
 
@@ -148,31 +189,117 @@ def start() -> None:
     st.session_state.running = True
 
 
+def save(job: Job, default_name: str) -> None:
+    name = st.session_state[f"name-{job.id}"].strip() or default_name
+    job.save_error = ""
+    try:
+        storage.save(secret("DATABASE_URL"), job.id, name, job.segments)
+    except AppError as error:
+        job.save_error = str(error)
+    else:
+        job.saved, job.saved_name = job.untranslated, name
+        st.session_state.pop("history", None)  # reload the list
+
+
+def show_save(job: Job, default_name: str) -> None:
+    if not secret("DATABASE_URL"):
+        st.caption("To save transcripts here, add DATABASE_URL to the app's secrets.")
+        return
+    if job.saved == job.untranslated:
+        st.markdown(f"Saved as **{plain(job.saved_name)}**")
+        return
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        st.text_input("Name", value=job.saved_name or default_name, max_chars=100,
+                      key=f"name-{job.id}")
+        st.button("Save", key="save", on_click=save, args=(job, default_name))
+    if job.save_error:
+        st.error(job.save_error)
+
+
+def show_history(running: bool) -> None:
+    url = secret("DATABASE_URL")
+    if not url:
+        return
+    with st.container(key="history_card"):
+        st.html('<div class="card-label">Saved transcripts</div>')
+        try:
+            if "history" not in st.session_state:
+                st.session_state.history = storage.list_saved(url)
+        except AppError as error:
+            st.error(str(error))
+            st.button("Try again", key="history_retry", disabled=running)
+            return
+        if not st.session_state.history:
+            st.caption("Nothing saved yet.")
+        for item in st.session_state.history:
+            with st.container(horizontal=True, vertical_alignment="center",
+                              horizontal_alignment="distribute", key=f"history-row-{item.id}"):
+                date = item.created_at.astimezone(timezone()).strftime("%d %b %Y, %H:%M")
+                st.markdown(f"**{plain(item.name)}**  \n{date} · {plain(clock(item.duration))}",
+                            width="content")
+                if st.button("Open", key=f"open-{item.id}", disabled=running):
+                    open_saved(item)
+
+
+def timezone() -> ZoneInfo:
+    try:
+        return ZoneInfo(st.context.timezone or "UTC")
+    except Exception:  # an unknown name sent by the browser
+        return ZoneInfo("UTC")
+
+
+@st.dialog("Saved transcript", width="large")
+def open_saved(item: storage.Saved) -> None:
+    url = secret("DATABASE_URL")
+    try:
+        segments = storage.load(url, item.id)
+        st.markdown(f"**{plain(item.name)}**")
+        show_results(segments, item.name, key="saved")
+        with st.popover("Delete"):
+            st.write("This can't be undone.")
+            if st.button("Delete permanently", key="delete"):
+                storage.delete(url, item.id)
+                for job in st.session_state.get("jobs", {}).values():
+                    if job.id == item.id:
+                        job.saved = None  # so it can be saved again
+                st.session_state.pop("history", None)
+                st.rerun()
+    except AppError as error:
+        st.error(str(error))
+
+
 def main() -> None:
     st.set_page_config(page_title="Lazy Translate", page_icon="🎧")
-    st.title("Lazy Translate")
-    st.write("Turn an English recording into English and Vietnamese text.")
-
+    st.html(Path(__file__).parent / "style.css")
     running = st.session_state.get("running", False)
-    audio, name = choose_audio(running)
-    if not audio:
-        st.session_state.running = False
-        return
-    terms = st.text_input(
-        "Key terms (optional)", key="terms", max_chars=400, disabled=running,
-        placeholder="machine learning, neural network, Ada Lovelace",
-        help="Names and technical words from the recording. They help it spell them correctly. "
-             "Only list words that are really spoken.",
-    ).strip()
-    job = get_job(audio, terms)
+    show_hero(running)
+    translator = st.container()
+    show_history(running)  # drawn first, so it stays visible during a long translation
+    with translator:
+        show_translator(running)
 
-    if not job.done:
-        label = ("Retry translation" if job.segments
-                 else "Continue" if job.chunks else "Transcribe and translate")
-        st.button(label, type="primary", on_click=start, disabled=running)
 
-    status = st.container()
-    results = st.empty()
+def show_translator(running: bool) -> None:
+    with st.container(key="input_card"):
+        audio, name = choose_audio(running)
+        if not audio:
+            st.session_state.running = False
+            return
+        terms = st.text_input(
+            "Key terms (optional)", key="terms", max_chars=400, disabled=running,
+            placeholder="machine learning, neural network, Ada Lovelace",
+            help="Names and technical words from the recording. They help it spell them correctly. "
+                 "Only list words that are really spoken.",
+        ).strip()
+        job = get_job(audio, terms)
+        if not job.done:
+            label = ("Retry translation" if job.segments
+                     else "Continue" if job.chunks else "Transcribe and translate")
+            st.button(label, key="go", on_click=start, disabled=running)
+        status = st.container()
+
+    with st.container(key="result_card"):  # drawn as a card once it holds a table
+        results = st.empty()
     if running:
         job.error = ""
         try:
@@ -188,7 +315,8 @@ def main() -> None:
         status.error(job.error)
     if job.segments:
         with results.container():
-            show_results(job.segments, name)
+            show_save(job, name)
+            show_results(job.segments, name, key="current")
 
 
 main()

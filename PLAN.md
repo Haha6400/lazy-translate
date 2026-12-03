@@ -11,9 +11,10 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 - English transcript with timestamps
 - Vietnamese translation, aligned to the transcript
 - Download as `.txt` and `.srt`
+- Save transcripts with their translations, then open or delete them later
 - Private access, for one user
 
-**Not in the first version:** saved history, speaker names, live transcription, other languages.
+**Not in the first version:** speaker names, live transcription, other languages.
 
 ## 2. Key decisions
 
@@ -23,7 +24,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 | Hosting | Streamlit Community Cloud, deployed from GitHub | Free, and redeploys on every push. GitHub Pages can't work alone: it only serves static files, so it can't run Python or hide an API key |
 | Speech to text | Groq API, `whisper-large-v3` | Made fewer mistakes than the faster `turbo` version on a real recording. Running Whisper on Streamlit's shared, memory-limited servers would be slow and could crash |
 | Translation | Groq API, `openai/gpt-oss-120b` | Same account and key as transcription. Quality is checked in phase 1 before anything is built on it |
-| Storage | None; results live in the browser session | Simple and private. Download results before closing the tab |
+| Storage | Neon (free Postgres), only when the user clicks **Save** | Streamlit Cloud's disk can be wiped at any time. Neon wakes by itself after being idle. Only text is stored, never audio |
 
 If the Vietnamese isn't good enough, switch translation to a Gemini Flash model. Only `translate.py` and one secret change. On Gemini's free tier, Google may use submitted content to improve its products.
 
@@ -45,13 +46,15 @@ Browser <── transcript, translation, downloads
 ```text
 lazy-translate/
 ├── app.py                  # FE: the Streamlit page
+├── style.css               # page design
 ├── core/                   # BE: no Streamlit imports, so it is easy to test
 │   ├── models.py           # Segment and error types
 │   ├── groq_api.py         # retries and readable errors
 │   ├── audio.py
 │   ├── transcribe.py
 │   ├── translate.py
-│   └── export.py
+│   ├── export.py
+│   └── storage.py          # saved transcripts in Postgres
 ├── tests/
 ├── .streamlit/
 │   ├── config.toml         # upload limit, theme
@@ -109,7 +112,12 @@ class Segment:
 - `.srt`: English or Vietnamese subtitles. Joined segments can be long, so split them into readable captions
 - UTF-8 throughout, so Vietnamese accents display correctly
 
-### 4.5 Errors and limits
+### 4.5 `storage.py`: saved transcripts
+- One table, `transcripts`: `id`, `name`, `duration`, `segments` (JSON) and `created_at`. The app creates it if missing.
+- Saving the same transcript again replaces it, so a retry never makes duplicates.
+- If the database is unreachable, transcribing and downloading still work.
+
+### 4.6 Errors and limits
 
 | Problem | What the app does |
 |---|---|
@@ -130,23 +138,21 @@ The translation limit is the bottleneck. In testing, a 30-minute recording took 
 One page, usable on a phone.
 
 ```text
+                 ● LAZY TRANSLATE
+         English audio, in Vietnamese.
+   [ Upload a file ] [ Record ] [ Real-time (soon) ]
 ┌──────────────────────────────────────────────┐
-│ Lazy Translate                               │
-│ English audio to English + Vietnamese text   │
-│                                              │
-│ [ Upload a file ] [ Record ]                 │
-│ [ Drop an .m4a file here, or browse ]        │
-│ ▶ audio player                               │
+│ UPLOAD A FILE  (or RECORD)                   │
+│ [ file uploader, or microphone ]             │
 │ Key terms (optional): [ latent space, ... ]  │
 │ [ Transcribe and translate ]                 │
-│                                              │
-│ Transcribing part 2 of 6  ███████░░░░░       │
-│                                              │
+│ Translating: 35 of 72 lines ███████░░░░░     │
+└──────────────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
 │ [ Side by side ] [ English ] [ Vietnamese ]  │
+│ [ Download both (.txt) ]                     │
 │ 00:00  Hello everyone...  Xin chào mọi người │
 │ 00:05  Today we will...   Hôm nay chúng ta...│
-│                                              │
-│ [ Download .txt ]  [ Download .srt ]         │
 └──────────────────────────────────────────────┘
 ```
 
@@ -162,7 +168,8 @@ One page, usable on a phone.
 **Streamlit details**
 - Streamlit reruns the script on every click. Keep results in `st.session_state`, keyed by a hash of the file, so switching tabs or downloading never repeats API calls.
 - Save each finished chunk and batch there too, so a retry continues where it stopped.
-- Use `st.file_uploader(type=["m4a"])`, `st.audio`, `st.progress`, `st.tabs` and `st.download_button`. No custom CSS or JavaScript.
+- Use `st.file_uploader(type=["m4a"])`, `st.audio`, `st.progress`, `st.tabs` and `st.download_button`. No custom JavaScript.
+- Colors and fonts are in `.streamlit/config.toml`; the rest of the design is in `style.css`. It relies on Streamlit's internal element names, so check the page after upgrading Streamlit.
 - Record with `st.audio_input` (16 kHz WAV, about 2 MB per minute). The audio is only sent when recording stops, so closing the page early loses it. Offer the recording as a download, since nothing is stored.
 
 ## 6. Deployment and privacy
@@ -176,6 +183,7 @@ One page, usable on a phone.
 - The free plan allows one private app at a time.
 - The app sleeps after 12 hours without visits; opening it wakes it after a short wait.
 - Audio goes to Streamlit's server and to Groq. By default, Groq says it doesn't retain inference data, with some exceptions. Don't upload recordings you aren't allowed to share with these services.
+- Saved transcripts have no separate login: anyone who can open the app can read and delete them. Keep the app private.
 - The app never logs audio, transcripts or keys.
 
 ## 7. Build phases
@@ -196,10 +204,10 @@ One page, usable on a phone.
 
 ## 9. Possible later additions
 
+- Real-time translation while speaking; its button is already on the page, disabled
 - More formats (`.mp3`, `.wav`); ffmpeg already handles them
 - Editing the transcript before translating
 - A Vietnamese summary
-- Saved history, which would need a database
 
 ## References
 

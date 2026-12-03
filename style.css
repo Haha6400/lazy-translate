@@ -1,0 +1,74 @@
+/* Colors and fonts shared with Streamlit's own widgets are in .streamlit/config.toml */
+:root {
+  --ink: #131a26;
+  --muted: #62636a;
+  --purple: #7d2ba3;
+  --lavender: #e2c6e6;
+  --card: #ede8d9;
+  --line: #ddd7c6;
+}
+
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stMainBlockContainer"] { max-width: 860px; padding-top: 5.5rem; }
+
+/* Hero */
+.hero { text-align: center; }
+.hero .eyebrow, .hero .facts, .card-label {
+  font-size: 0.75rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
+}
+.hero .eyebrow, .hero .facts { color: var(--muted); }
+.hero .eyebrow::before { content: "●"; color: var(--purple); font-size: 0.6rem; margin-right: 0.6em; }
+.hero h1 {
+  font-family: "Instrument Serif", Georgia, serif; font-weight: 400; color: var(--ink);
+  font-size: clamp(3rem, 10vw, 5rem); line-height: 1.05; letter-spacing: -0.03em;
+  margin: 1.5rem 0; padding: 0;
+}
+.hero h1 em {
+  padding: 0 0.1em; white-space: nowrap;
+  background: linear-gradient(var(--lavender), var(--lavender)) center 60% / 100% 74% no-repeat;
+}
+.hero .lead { color: #4b4d55; font-size: 1.2rem; line-height: 1.55; max-width: 41rem; margin: 0 auto 0.75rem; }
+.hero .facts { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem 2rem; margin: 0.75rem 0 1.5rem; }
+
+/* Buttons */
+[data-testid="stButton"] button, [data-testid="stDownloadButton"] button {
+  border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 600;
+}
+[data-testid="stButton"] button p, [data-testid="stDownloadButton"] button p { font-weight: 600; }
+.st-key-pick_upload button, .st-key-go button {
+  background: var(--ink); border: 1px solid var(--ink); color: #fff;
+}
+.st-key-pick_upload button:hover, .st-key-go button:hover {
+  background: #2b3547; border-color: #2b3547; color: #fff;
+}
+.st-key-pick_record button { background: #fff; border: 1px solid var(--ink); color: var(--ink); }
+.st-key-pick_record button:hover { background: var(--card); border-color: var(--ink); color: var(--ink); }
+.st-key-pick_realtime button, .st-key-pick_realtime button:disabled {
+  background: #fff; border: 1px solid #fff; color: var(--muted);
+}
+.st-key-pick_upload button:disabled, .st-key-pick_record button:disabled, .st-key-go button:disabled {
+  opacity: 0.45;
+}
+
+/* Cards */
+.st-key-input_card, .st-key-history_card, .st-key-result_card:has([data-testid="stTable"]) {
+  background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+  padding: 2rem 2.25rem; box-shadow: 0 12px 32px rgb(60 45 20 / 8%);
+}
+.card-label { color: var(--purple); }
+
+[class*="st-key-history-row-"] { border-bottom: 1px solid #d3ccb8; padding-bottom: 0.9rem; }
+.st-key-save button { background: var(--ink); border: 1px solid var(--ink); color: #fff; }
+.st-key-save button:hover { background: #2b3547; border-color: #2b3547; color: #fff; }
+
+/* Results */
+[data-testid="stTable"] *, [data-testid="stTable"] { border: 0; }
+[data-testid="stTable"] th, [data-testid="stTable"] td { border-bottom: 1px solid #d3ccb8; }
+[data-testid="stTable"] td { padding: 0.8rem 0.6rem; vertical-align: top; }
+[data-testid="stTable"] td:first-child { color: var(--purple); font-weight: 600; }
+
+@media (max-width: 640px) {
+  [data-testid="stMainBlockContainer"] { padding-top: 4rem; }
+  .st-key-input_card, .st-key-history_card, .st-key-result_card:has([data-testid="stTable"]) { padding: 1.5rem 1.1rem; }
+  .hero .lead { font-size: 1.05rem; }
+}

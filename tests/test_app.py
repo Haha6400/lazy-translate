@@ -1,5 +1,6 @@
 """Page tests with the backend faked, so no Groq calls are made."""
 import io
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import core.audio
+import core.storage
 import core.transcribe
 import core.translate
 from core.models import AppError, Chunk, Segment
@@ -101,14 +103,58 @@ def test_recording_and_upload_keep_separate_results(page):
     start_button(page).click().run()
     assert page.calls["transcribe"] == 2
 
-    page.session_state["source"] = "Record"
+    page.session_state["source"] = "record"
     page.run()
     assert not has_results(page)
     start_button(page).click().run()
     assert not page.exception and not page.error and has_results(page)
     assert page.calls["transcribe"] == 4
 
-    page.session_state["source"] = "Upload a file"
+    page.session_state["source"] = "upload"
     page.run()
     assert has_results(page)
     assert page.calls["transcribe"] == 4
+
+
+@pytest.fixture
+def database(page, monkeypatch):
+    rows = {}
+
+    def save(url, id, name, segments):
+        if rows.pop("broken", None):
+            raise AppError("Can't reach the database.")
+        rows[id] = (name, list(segments))
+
+    monkeypatch.setattr(core.storage, "save", save)
+    monkeypatch.setattr(core.storage, "load", lambda url, id: rows[id][1])
+    monkeypatch.setattr(core.storage, "delete", lambda url, id: rows.pop(id))
+    monkeypatch.setattr(core.storage, "list_saved", lambda url: [
+        core.storage.Saved(id, name, 60, datetime(2026, 12, 3, tzinfo=UTC))
+        for id, (name, _) in rows.items()])
+    page.secrets["DATABASE_URL"] = "test"
+    return rows
+
+
+def test_nothing_is_saved_until_asked(page, database):
+    start_button(page).click().run()
+    assert has_results(page) and not database
+
+    page.button("save").click().run()
+    assert not page.exception
+    assert [name for name, _ in database.values()] == ["talk"]
+    assert "Save" not in labels(page)
+    assert "Open" in labels(page)
+
+
+def test_failed_save_can_be_retried(page, database):
+    start_button(page).click().run()
+    database["broken"] = True
+    page.button("save").click().run()
+    assert "database" in page.error[0].value and has_results(page)
+    page.button("save").click().run()
+    assert not page.error and len(database) == 1
+
+
+def test_no_save_without_a_database(page):
+    start_button(page).click().run()
+    assert has_results(page) and "Save" not in labels(page)

@@ -3,3 +3,13 @@ maxUploadSize = 200
 
 [browser]
 gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#7d2ba3"
+backgroundColor = "#f5f2eb"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#131a26"
+borderColor = "#d9d4c5"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "'Instrument Serif':https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap"
