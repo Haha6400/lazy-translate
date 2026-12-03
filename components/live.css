@@ -20,5 +20,5 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--st-primary-colo
 .row > * { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .row { grid-template-columns: 1fr; gap: 0.25rem; }
-  .vi { font-weight: 600; }
+  .translation { font-weight: 600; }
 }

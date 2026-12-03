@@ -8,9 +8,10 @@ from groq import APIConnectionError, AuthenticationError, BadRequestError, RateL
 
 from core import audio, groq_api
 from core.export import to_srt, to_txt
+from core.languages import Pair
 from core.models import AppError, Chunk, Segment
 from core.transcribe import join_sentences, transcribe
-from core.translate import is_valid, translate
+from core.translate import is_valid, make_prompt, translate
 
 
 def api_error(kind, status, headers=None, message="error"):
@@ -152,7 +153,7 @@ class FakeChat:
 
 
 def good(wanted):
-    return [{"id": int(i), "en": en, "vi": f"vi-{i}"} for i, en in wanted.items()]
+    return [{"id": int(i), "source": en, "translation": f"vi-{i}"} for i, en in wanted.items()]
 
 
 def lines():
@@ -162,11 +163,11 @@ def lines():
 
 def test_shifted_and_missing_lines_are_retried():
     def shifted(wanted):
-        return [{"id": 0, "en": "Good morning.", "vi": "vi-0"},
-                {"id": 1, "en": "Thank you.", "vi": "wrong"}]
+        return [{"id": 0, "source": "Good morning.", "translation": "vi-0"},
+                {"id": 1, "source": "Thank you.", "translation": "wrong"}]
     client, segments = FakeChat(shifted, good), lines()
     list(translate(client, segments))
-    assert [s.vi for s in segments] == ["vi-0", "vi-1", "vi-2"]
+    assert [s.translation for s in segments] == ["vi-0", "vi-1", "vi-2"]
     assert list(client.requests[1]) == ["1", "2"]
 
 
@@ -175,41 +176,70 @@ def test_invalid_json_is_retried_then_left_untranslated():
         raise api_error(BadRequestError, 400, message="json_validate_failed")
     client, segments = FakeChat(broken, broken, broken), lines()
     list(translate(client, segments))
-    assert [s.vi for s in segments] == ["", "", ""]
+    assert [s.translation for s in segments] == ["", "", ""]
 
 
 def test_translate_continues_where_it_stopped():
     client, segments = FakeChat(good), lines()
-    segments[0].vi = "done"
+    segments[0].translation = "done"
     list(translate(client, segments))
-    assert [s.vi for s in segments] == ["done", "vi-1", "vi-2"]
+    assert [s.translation for s in segments] == ["done", "vi-1", "vi-2"]
     assert list(client.requests[0]) == ["1", "2"]
 
 
 def test_shortened_translation_is_rejected():
     source = "Today I want to talk about my new research topic."
-    assert not is_valid({"en": source, "vi": "Hôm nay tôi"}, source)
-    assert is_valid({"en": source, "vi": "Hôm nay tôi muốn nói về đề tài nghiên cứu mới."}, source)
+    assert not is_valid({"source": source, "translation": "Hôm nay tôi"}, source)
+    assert is_valid({"source": source, "translation": "Hôm nay tôi muốn nói về đề tài nghiên cứu mới."}, source)
 
 
 # --- export ---
 
 def test_txt():
     segments = [Segment(0, 5, 6, "Hello", "Xin chào"), Segment(1, 3725, 3726, "Bye")]
-    assert to_txt(segments, ("en", "vi")) == (
+    assert to_txt(segments, ("text", "translation")) == (
         "[00:05] Hello\nXin chào\n\n[1:02:05] Bye\n[not translated]\n")
 
 
 def test_srt():
-    assert to_srt([Segment(0, 3661.5, 3662.25, "Hi", "Chào")], "vi") == (
+    assert to_srt([Segment(0, 3661.5, 3662.25, "Hi", "Chào")], "translation") == (
         "1\n01:01:01,500 --> 01:01:02,250\nChào\n")
 
 
 def test_srt_splits_long_segments():
-    srt = to_srt([Segment(0, 0, 30, "word " * 60)], "en")
+    srt = to_srt([Segment(0, 0, 30, "word " * 60)], "text")
     blocks = srt.strip().split("\n\n")
     assert len(blocks) > 1
     assert all(len(line) <= 42 for b in blocks for line in b.split("\n")[2:])
     assert blocks[0].split("\n")[1].startswith("00:00:00,000")
     assert blocks[-1].split("\n")[1].endswith("00:00:30,000")
     assert srt.count("word") == 60
+
+
+# --- Japanese ---
+
+def test_japanese_sentences_join_without_spaces():
+    joined = join_sentences([Segment(0, 0, 1, "今日は機械学習に"), Segment(1, 1, 2, "ついて話します。"),
+                             Segment(2, 2, 3, "質問は?")])
+    assert [s.text for s in joined] == ["今日は機械学習について話します。", "質問は?"]
+
+
+def test_japanese_lines_are_checked_by_character():
+    pair, source = Pair("ja", "vi"), "今日は機械学習について話したいと思います。"
+    good = "Hôm nay tôi muốn nói về học máy."
+    assert is_valid({"source": source, "translation": good}, source, pair)
+    assert not is_valid({"source": "質問は最後にお願いします。", "translation": good}, source, pair)
+    assert not is_valid({"source": source, "translation": "Hôm nay"}, source, pair)
+
+
+def test_prompt_names_the_languages():
+    assert "Japanese" in make_prompt(Pair("ja", "en")) and "natural English" in make_prompt(Pair("ja", "en"))
+    assert "Japanese" not in make_prompt(Pair())
+
+
+def test_japanese_subtitles_are_short_and_keep_every_character():
+    text = "今日は、機械学習についてお話ししたいと思います。機械学習とは、例を使ってコンピューターに教える方法です。"
+    lines = [line for b in to_srt([Segment(0, 0, 9, text)], "text").strip().split("\n\n")
+             for line in b.split("\n")[2:]]
+    assert "".join(lines) == text
+    assert all(len(line) <= 23 and line[0] not in "、。！？" for line in lines)

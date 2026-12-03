@@ -7,8 +7,8 @@ class Segment:
     id: int
     start: float  # seconds from the start of the full recording
     end: float
-    en: str
-    vi: str = ""  # empty until translated
+    text: str  # what was said
+    translation: str = ""  # empty until translated
 
 
 @dataclass

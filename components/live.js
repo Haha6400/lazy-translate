@@ -23,13 +23,31 @@ registerProcessor("pcm", class extends AudioWorkletProcessor {
   }
 });`;
 
-const ENDING = /[.!?…]["'”’)]*(?=\s|$)/gu;
-const isFinished = (text) => /[.!?…]["'”’)]*\s*$/u.test(text);
-const countWords = (text) => text.split(/\s+/u).filter(Boolean).length;
+const JAPANESE = /[々぀-ヿ㐀-鿿ｦ-ﾟ]/gu;
+const ENDING = /[.!?…]["'”’)]*(?=\s|$)|[。！？]["'”’」』）)]*/gu;
+const isFinished = (text) => /[.!?…。！？]["'”’」』）)]*\s*$/u.test(text);
+// Japanese has no spaces between words; two characters count as about one English word.
+const countWords = (text) => (text.match(JAPANESE)?.length ?? 0) / 2
+  + (text.replace(JAPANESE, " ").match(/[\p{L}\p{N}]+/gu)?.length ?? 0);
+const needsSpace = (before, after) => !/[　-鿿！-ﾟ]$/u.test(before)
+  && !/^[　-鿿！-ﾟ]/u.test(after);
+const joinText = (list) => list.reduce(
+  (all, { text }) => all + (all && needsSpace(all, text) ? " " : "") + text, "");
+
+// Gemini puts spaces between Japanese words. Keep only those between Latin words or numbers.
+const tidyJapanese = (before, text) => (before.slice(-1) + text)
+  .replace(/\s+/gu, (space, at, all) => {
+    const isLatin = (c) => /[\p{Script=Latin}\p{N}.,!?%]/u.test(c ?? "");
+    const next = all[at + space.length];
+    return isLatin(all[at - 1]) && (next === undefined || isLatin(next)) ? " " : "";
+  })
+  .replace(/([\u3005\u3040-\u30ff\u3400-\u9fff])([?!])/gu, (_, c, mark) => c + (mark === "?" ? "？" : "！"))
+  .slice(before.slice(-1).length);
 
 // Split a stream into sentences. `marks` says when each part of the text arrived.
 function sentences({ text, marks }, includeUnfinished = true) {
-  const ends = [...text.matchAll(ENDING)].map((m) => m.index + m[0].length);
+  const ends = [...text.matchAll(ENDING)].map((m) => m.index + m[0].length)
+    .filter((to) => !/\b(Mr|Mrs|Ms|Dr|Prof|vs|No)\.$/u.test(text.slice(0, to)));
   if (includeUnfinished && text.slice(ends.at(-1) ?? 0).trim()) ends.push(text.length);
   const arrived = (at) => marks.findLast(([offset]) => offset <= at)?.[1] ?? 0;
   let from = 0;
@@ -40,32 +58,32 @@ function sentences({ text, marks }, includeUnfinished = true) {
   });
 }
 
-// Pair English and Vietnamese sentences by length and timing. One sentence may be translated
-// as two or three, or the other way round. Returns groups as [en from, en to, vi from, vi to].
+// Pair the sentences of both languages by length and timing. One sentence may be translated
+// as two or three, or the other way round. Returns groups as [source from, source to, translation from, translation to].
 const SHAPES = [[1, 1, 0], [1, 2, 1], [2, 1, 1], [2, 2, 1.5], [1, 3, 2], [3, 1, 2]];
-const WORD_RATIO = 1.3; // Vietnamese words (syllables) per English word
-const TYPICAL_DELAY = 3; // seconds
+const WORD_RATIO = { "en-vi": 1.3, "ja-vi": 1, "ja-en": 0.7 }; // measured on real sessions
+const TYPICAL_DELAY = 1.5; // seconds
 
-export function align(en, vi, allEnglish = true) {
-  const best = Array.from({ length: en.length + 1 }, () => Array(vi.length + 1).fill(null));
+export function align(source, translated, pair, allSource = true) {
+  const best = Array.from({ length: source.length + 1 }, () => Array(translated.length + 1).fill(null));
   best[0][0] = { cost: 0 };
-  for (let i = 0; i <= en.length; i++) {
-    for (let j = 0; j <= vi.length; j++) {
+  for (let i = 0; i <= source.length; i++) {
+    for (let j = 0; j <= translated.length; j++) {
       if (!best[i][j]) continue;
       for (const [di, dj, penalty] of SHAPES) {
         const x = i + di, y = j + dj;
-        if (x > en.length || y > vi.length) continue;
+        if (x > source.length || y > translated.length) continue;
         const total = (list, from, to) => list.slice(from, to).reduce((n, s) => n + countWords(s.text), 0);
-        const ratio = Math.log((total(vi, j, y) + 1) / (total(en, i, x) * WORD_RATIO + 1));
-        const delay = (vi[y - 1].end - en[x - 1].end - TYPICAL_DELAY) / 4;
-        const cost = best[i][j].cost + penalty + 4 * ratio ** 2 + delay ** 2;
+        const ratio = Math.log((total(translated, j, y) + 1) / (total(source, i, x) * WORD_RATIO[pair] + 1));
+        const delay = (translated[y - 1].end - source[x - 1].end - TYPICAL_DELAY) / 2;
+        const cost = best[i][j].cost + penalty + 2 * ratio ** 2 + delay ** 2;
         if (!best[x][y] || cost < best[x][y].cost) best[x][y] = { cost, i, j };
       }
     }
   }
-  let x = en.length, y = vi.length;
-  if (!allEnglish) { // the newest English may not be translated yet
-    for (let i = 0; i <= en.length; i++) {
+  let x = source.length, y = translated.length;
+  if (!allSource) { // the newest speech may not be translated yet
+    for (let i = 0; i <= source.length; i++) {
       if (best[i][y] && (!best[x][y] || best[i][y].cost < best[x][y].cost)) x = i;
     }
   }
@@ -85,12 +103,15 @@ export class Transcript {
   rows = [];
   block = null;
 
-  add(language, text, time) {
+  constructor(pair = "en-vi") { this.pair = pair; }
+
+  add(part, text, time) {
     if (!this.block) {
       if (!text.trim()) return;
-      this.block = { start: time, end: time, en: { text: "", marks: [] }, vi: { text: "", marks: [] } };
+      this.block = { start: time, end: time, text: { text: "", marks: [] }, translation: { text: "", marks: [] } };
     }
-    const stream = this.block[language];
+    const stream = this.block[part];
+    if (part === "text" && this.pair.startsWith("ja")) text = tidyJapanese(stream.text, text);
     stream.marks.push([stream.text.length, time]);
     stream.text += text;
     this.block.end = time;
@@ -101,10 +122,10 @@ export class Transcript {
     const block = this.block;
     if (!block) return false;
     const quiet = time - block.end;
-    const { en, vi } = block;
-    const matched = isFinished(en.text) && isFinished(vi.text)
-      && sentences(en).length === sentences(vi).length;
-    const both = en.text.trim() && vi.text.trim();
+    const { text: source, translation: translated } = block;
+    const matched = isFinished(source.text) && isFinished(translated.text)
+      && sentences(source).length === sentences(translated).length;
+    const both = source.text.trim() && translated.text.trim();
     if ((matched && quiet > 0.8) || (both && quiet > 4) || quiet > 10) {
       this.close();
       return true;
@@ -114,20 +135,20 @@ export class Transcript {
 
   // During non-stop speech, finish the older rows and keep the newest, less certain ones open.
   advance() {
-    const { en, vi } = this.block;
-    const from = sentences(en, false), to = sentences(vi, false);
+    const { text: source, translation: translated } = this.block;
+    const from = sentences(source, false), to = sentences(translated, false);
     if (to.length < 5) return false;
-    const groups = align(from, to, false)?.slice(0, -2);
+    const groups = align(from, to, this.pair, false)?.slice(0, -2);
     if (!groups?.length) return false;
     this.push(from, to, groups);
-    const [, lastEn, , lastVi] = groups.at(-1);
-    for (const [stream, cut] of [[en, from[lastEn - 1].to], [vi, to[lastVi - 1].to]]) {
+    const [, lastSource, , lastTranslated] = groups.at(-1);
+    for (const [stream, cut] of [[source, from[lastSource - 1].to], [translated, to[lastTranslated - 1].to]]) {
       const before = stream.marks.findLast(([offset]) => offset <= cut);
       stream.marks = [[0, before[1]], ...stream.marks.filter(([offset]) => offset > cut)
         .map(([offset, time]) => [offset - cut, time])];
       stream.text = stream.text.slice(cut);
     }
-    this.block.start = from[lastEn]?.start ?? this.block.end;
+    this.block.start = from[lastSource]?.start ?? this.block.end;
     return true;
   }
 
@@ -135,17 +156,17 @@ export class Transcript {
     const block = this.block;
     if (!block) return;
     this.block = null;
-    const en = sentences(block.en), vi = sentences(block.vi);
-    const groups = en.length && vi.length ? align(en, vi) : null;
-    if (groups) this.push(en, vi, groups);
-    else this.rows.push({ start: block.start, end: block.end, en: block.en.text.trim(), vi: block.vi.text.trim() });
+    const source = sentences(block.text), translated = sentences(block.translation);
+    const groups = source.length && translated.length ? align(source, translated, this.pair) : null;
+    if (groups) this.push(source, translated, groups);
+    else this.rows.push({ start: block.start, end: block.end,
+      text: block.text.text.trim(), translation: block.translation.text.trim() });
   }
 
-  push(en, vi, groups) {
-    const join = (list) => list.map((s) => s.text).join(" ");
+  push(source, translated, groups) {
     for (const [i, x, j, y] of groups) {
-      this.rows.push({ start: en[i].start, end: Math.max(en[x]?.start ?? en[x - 1].end, en[i].start),
-        en: join(en.slice(i, x)), vi: join(vi.slice(j, y)) });
+      this.rows.push({ start: source[i].start, end: Math.max(source[x]?.start ?? source[x - 1].end, source[i].start),
+        text: joinText(source.slice(i, x)), translation: joinText(translated.slice(j, y)) });
     }
   }
 }
@@ -180,6 +201,7 @@ class Live {
     if (this.state !== "starting" || this.session || session?.id !== this.id) return;
     if (session.error) return this.finish(session.error);
     this.session = session;
+    this.transcript.pair = `${session.spoken}-${session.target}`;
     this.connect();
   }
 
@@ -262,7 +284,7 @@ class Live {
     const socket = new WebSocket(`${this.session.url}?access_token=${encodeURIComponent(this.session.token)}`);
     socket.binaryType = "arraybuffer"; // Gemini sends JSON in binary frames
     this.sockets.add(socket);
-    const heard = new Set(); // languages this connection has sent
+    const heard = new Set(); // what this connection has sent: text, translation
     const giveUp = setTimeout(() => socket.close(), 15000);
     socket.onopen = () => socket.send(JSON.stringify({ setup: this.session.setup }));
     socket.onmessage = ({ data }) => {
@@ -280,8 +302,8 @@ class Live {
         this.flush();
       }
       const content = message.serverContent;
-      if (content?.inputTranscription?.text) this.onText("en", content.inputTranscription.text, heard);
-      if (content?.outputTranscription?.text) this.onText("vi", content.outputTranscription.text, heard);
+      if (content?.inputTranscription?.text) this.onText("text", content.inputTranscription.text, heard);
+      if (content?.outputTranscription?.text) this.onText("translation", content.outputTranscription.text, heard);
       if (message.goAway && socket === this.socket && !this.connecting && this.state === "live") this.connect();
     };
     socket.onclose = () => {
@@ -302,13 +324,15 @@ class Live {
     };
   }
 
-  onText(language, text, heard) {
+  onText(part, text, heard) {
     if (this.state === "idle") return;
     this.failures = 0;
     this.lastText = performance.now();
     // A new connection starts without a space, so don't glue it to the last word.
-    this.transcript.add(language, heard.has(language) ? text : ` ${text.trimStart()}`, this.now());
-    heard.add(language);
+    const before = this.transcript.block?.[part].text ?? "";
+    const glued = !heard.has(part) && before && needsSpace(before, text) && !/^\s/u.test(text);
+    this.transcript.add(part, (glued ? " " : "") + text, this.now());
+    heard.add(part);
     this.draw();
   }
 
@@ -332,18 +356,20 @@ class Live {
     // Finished rows never change, so only the growing block is redrawn.
     this.pending?.remove();
     while (box.children.length < rows.length) box.append(this.row(rows[box.children.length]));
-    this.pending = block ? this.row({ start: block.start, en: block.en.text, vi: block.vi.text }) : null;
+    this.pending = block ? this.row({ start: block.start, text: block.text.text, translation: block.translation.text }) : null;
     if (this.pending) box.append(this.pending);
     if (follow) box.scrollTop = box.scrollHeight;
   }
 
-  row({ start, en, vi }) {
+  row({ start, text, translation }) {
     const row = document.createElement("div");
     row.className = "row";
-    for (const [name, text, lang] of [["time", clock(start)], ["en", en, "en"], ["vi", vi || "…", "vi"]]) {
+    const { spoken, target } = this.session;
+    for (const [name, content, lang] of [
+      ["time", clock(start)], ["text", text, spoken], ["translation", translation || "…", target]]) {
       const cell = document.createElement("div");
       cell.className = name;
-      cell.textContent = text;
+      cell.textContent = content;
       if (lang) cell.lang = lang;
       row.append(cell);
     }

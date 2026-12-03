@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from core.languages import NAMES, Pair
 from core.models import AppError, Segment
 
 MODEL = "models/gemini-4-live-translate"
@@ -20,25 +21,25 @@ MAX_ROWS = 10_000
 MAX_TEXT = 20_000
 
 
-def make_setup(terms: str = "") -> dict:
-    instruction = "Translate into natural spoken Vietnamese. Keep names and technical terms."
+def make_setup(pair: Pair, terms: str = "") -> dict:
+    instruction = f"Translate into natural spoken {NAMES[pair.target]}. Keep names and technical terms."
     if terms:
         instruction += f" Vocabulary used in this talk: {terms}"
     return {
         "model": MODEL,
         "systemInstruction": {"parts": [{"text": instruction}]},
-        "inputAudioTranscription": {},
+        "inputAudioTranscription": {"languageCodes": [pair.spoken]},
         "outputAudioTranscription": {},
         "generationConfig": {
             "responseModalities": ["AUDIO"],  # the only kind it offers; the page shows the text
-            "translationConfig": {"targetLanguageCode": "vi", "echoTargetLanguage": False},
+            "translationConfig": {"targetLanguageCode": pair.target, "echoTargetLanguage": False},
         },
     }
 
 
-def create_session(api_key: str, terms: str = "") -> dict:
+def create_session(api_key: str, pair: Pair, terms: str = "") -> dict:
     """Return what the browser needs to connect."""
-    setup = make_setup(terms)
+    setup = make_setup(pair, terms)
     expires = (datetime.now(UTC) + timedelta(minutes=MAX_MINUTES + 10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         response = httpx.post(TOKEN_URL, headers={"x-goog-api-key": api_key}, timeout=20, json={
@@ -57,7 +58,8 @@ def create_session(api_key: str, terms: str = "") -> dict:
         token = response.raise_for_status().json()["name"]
     except (httpx.HTTPError, ValueError, KeyError):
         raise AppError("Gemini couldn't start a session. Please try again in a minute.") from None
-    return {"url": SOCKET_URL, "token": token, "setup": setup, "maxMinutes": MAX_MINUTES}
+    return {"url": SOCKET_URL, "token": token, "setup": setup, "maxMinutes": MAX_MINUTES,
+            "spoken": pair.spoken, "target": pair.target}
 
 
 def to_segments(rows) -> list[Segment]:
@@ -66,11 +68,11 @@ def to_segments(rows) -> list[Segment]:
     for row in rows[:MAX_ROWS] if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
-        en, vi = _text(row.get("en")), _text(row.get("vi"))
-        if en or vi:
+        text, translation = _text(row.get("text")), _text(row.get("translation"))
+        if text or translation:
             start = _seconds(row.get("start"))
             end = max(start, _seconds(row.get("end")))
-            segments.append(Segment(len(segments), start, end, en or "[unclear]", vi))
+            segments.append(Segment(len(segments), start, end, text or "[unclear]", translation))
     return segments
 
 

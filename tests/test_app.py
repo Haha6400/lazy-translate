@@ -11,6 +11,7 @@ import core.audio
 import core.storage
 import core.transcribe
 import core.translate
+from core.languages import Pair
 from core.models import AppError, Chunk, Segment
 
 APP = str(Path(__file__).parent.parent / "app.py")
@@ -26,20 +27,22 @@ class Upload(io.BytesIO):
 def page(monkeypatch):
     calls = {"transcribe": 0, "translate": 0}
 
-    def transcribe(client, chunk, terms, on_wait):
+    def transcribe(client, chunk, spoken, terms, on_wait):
+        calls["spoken"] = spoken
         calls["transcribe"] += 1
         if calls["transcribe"] == calls.get("fail_transcribe"):
             raise AppError("Network problem.")
         return [Segment(0, chunk.offset, chunk.offset + 1, f"It costs $5 at {chunk.offset}.")]
 
-    def translate(client, segments, terms, on_wait):
+    def translate(client, segments, pair, terms, on_wait):
+        calls["pair"] = pair
         calls["translate"] += 1
-        segments[0].vi = "Xin chào"
+        segments[0].translation = "Xin chào"
         yield
         if calls["translate"] == calls.get("fail_translate"):
             raise AppError("Groq's usage limit is reached.")
         for s in segments:
-            s.vi = s.vi or "Tạm biệt"
+            s.translation = s.translation or "Tạm biệt"
         yield
 
     monkeypatch.setattr(st, "file_uploader", lambda *a, **k: Upload(b"audio"))
@@ -58,7 +61,7 @@ def page(monkeypatch):
 
 def start_button(page):
     return next(b for b in page.button
-                if b.label in ("Transcribe and translate", "Continue", "Retry translation"))
+                if b.label in ("Transcribe and translate", "Translate", "Continue", "Retry translation"))
 
 
 def has_results(page):
@@ -75,7 +78,7 @@ def test_full_flow_and_no_repeat_calls(page):
     assert has_results(page)
     assert "Transcribe and translate" not in labels(page)
     page.run()
-    assert page.calls == {"transcribe": 2, "translate": 1}
+    assert (page.calls["transcribe"], page.calls["translate"]) == (2, 1)
 
 
 def test_retry_translation_keeps_the_transcript(page):
@@ -134,18 +137,18 @@ def sign_in(page, monkeypatch, user=ME):
 def database(page, monkeypatch):
     rows, rows_by_user = {}, {}
 
-    def save(url, user, id, name, segments):
+    def save(url, user, id, name, segments, pair):
         if rows.pop("broken", None):
             raise AppError("Can't reach the database.")
-        rows[id] = (name, list(segments))
+        rows[id] = (name, list(segments), pair)
         rows_by_user.setdefault(user, []).append(id)
 
     monkeypatch.setattr(core.storage, "save", save)
     monkeypatch.setattr(core.storage, "load", lambda url, user, id: rows[id][1])
     monkeypatch.setattr(core.storage, "delete", lambda url, user, id: rows.pop(id))
     monkeypatch.setattr(core.storage, "list_saved", lambda url, user: [
-        core.storage.Saved(id, name, 60, datetime(2026, 12, 3, tzinfo=UTC))
-        for id, (name, _) in rows.items() if id in rows_by_user.get(user, [])])
+        core.storage.Saved(id, name, 60, datetime(2026, 12, 3, tzinfo=UTC), pair)
+        for id, (name, _, pair) in rows.items() if id in rows_by_user.get(user, [])])
     page.secrets["DATABASE_URL"] = "test"
     sign_in(page, monkeypatch)
     page.run()
@@ -159,7 +162,7 @@ def test_nothing_is_saved_until_asked(page, database):
 
     page.button("save").click().run()
     assert not page.exception
-    assert [name for name, _ in database.values()] == ["talk"]
+    assert [name for name, *_ in database.values()] == ["talk"]
     assert list(page.by_user) == ["https://accounts.google.com|123"]
     assert "Save" not in labels(page)
     assert "Open" in labels(page)
@@ -224,11 +227,11 @@ def test_finished_live_session_can_be_saved(page, database):
     page.session_state["live_active"] = False
     page.session_state["live_job"] = SimpleNamespace(
         segments=[Segment(0, 0, 1, "Hi.", "Chào.")], done=True, untranslated=0, error="", id="live-1",
-        saved=None, saved_name="", save_error="", chunks={})
+        saved=None, saved_name="", save_error="", chunks={}, transcript=[], pair=Pair("ja", "en"))
     page.run()
     assert not page.exception and has_results(page)
     page.button("save").click().run()
-    assert [name for name, _ in database.values()] == ["Live session"]
+    assert [name for name, *_ in database.values()] == ["Live session"]
 
 
 def test_discard_removes_the_result_without_saving(page, database):
@@ -244,7 +247,29 @@ def test_discard_live_result(page, database):
     page.button("pick_realtime").click().run()
     page.session_state["live_job"] = SimpleNamespace(
         segments=[Segment(0, 0, 1, "Hi.", "Chào.")], done=True, untranslated=0, error="", id="live-1",
-        saved=None, saved_name="", save_error="", chunks={})
+        saved=None, saved_name="", save_error="", chunks={}, transcript=[], pair=Pair("ja", "en"))
     page.run()
     page.button("discard").click().run()
     assert not page.exception and not has_results(page) and not database
+
+
+def test_japanese_can_be_translated_twice_but_transcribed_once(page, database):
+    page.session_state["spoken"] = "ja"
+    page.run()
+    start_button(page).click().run()
+    assert not page.exception and has_results(page)
+    assert page.calls["spoken"] == "ja" and page.calls["pair"] == Pair("ja", "vi")
+    assert "Japanese" in [t.label for t in page.tabs]
+
+    page.session_state["target-ja"] = "en"
+    page.run()
+    assert not has_results(page) and start_button(page).label == "Translate"
+    start_button(page).click().run()
+    assert page.calls["pair"] == Pair("ja", "en")
+    assert page.calls["transcribe"] == 2  # two parts, once each
+    page.button("save").click().run()
+    assert [pair for *_, pair in database.values()] == [Pair("ja", "en")]
+
+    page.session_state["target-ja"] = "vi"
+    page.run()
+    assert has_results(page)  # the first translation is still there

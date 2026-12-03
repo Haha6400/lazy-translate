@@ -2,7 +2,7 @@ import hashlib
 import re
 import tempfile
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,7 @@ from core import live, storage
 from core.audio import prepare
 from core.export import clock, text_of, to_srt, to_txt
 from core.groq_api import make_client
+from core.languages import NAMES, TARGETS, Pair
 from core.models import AppError, Segment
 from core.transcribe import join_sentences, transcribe
 from core.translate import translate
@@ -28,7 +29,9 @@ live_component = st.components.v2.component(
 @dataclass
 class Job:
     """Progress for one recording, kept so a retry continues where it stopped."""
+    pair: Pair = Pair()
     chunks: dict[int, list[Segment]] = field(default_factory=dict)
+    transcript: list[Segment] = field(default_factory=list)  # reused from another target language
     segments: list[Segment] = field(default_factory=list)  # set once transcription is complete
     error: str = ""
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
@@ -38,19 +41,29 @@ class Job:
 
     @property
     def untranslated(self) -> int:
-        return sum(not s.vi for s in self.segments)
+        return sum(not s.translation for s in self.segments)
 
     @property
     def done(self) -> bool:
         return bool(self.segments) and not self.untranslated
 
 
-def get_job(audio, terms: str) -> Job:
+def get_job(audio, terms: str, pair: Pair) -> Job:
     hashes = st.session_state.setdefault("hashes", {})
     if audio.file_id not in hashes:
         hashes[audio.file_id] = hashlib.sha256(audio.getbuffer()).hexdigest()
     jobs = st.session_state.setdefault("jobs", {})
-    return jobs.setdefault((hashes[audio.file_id], terms), Job())
+    key = (hashes[audio.file_id], terms, pair)
+    if key not in jobs:
+        jobs[key] = Job(pair)
+    job = jobs[key]
+    if not job.segments and not job.transcript:
+        # The same recording may already be transcribed for another target language.
+        for (audio_hash, other_terms, other), done in jobs.items():
+            if (audio_hash, other_terms, other.spoken) == (*key[:2], pair.spoken) and done.segments:
+                job.transcript = done.segments
+                break
+    return job
 
 
 def secret(name: str) -> str:
@@ -95,6 +108,8 @@ def run(job: Job, audio, terms: str, results) -> None:
     client = make_client(secret("GROQ_API_KEY"))
     progress = st.progress(0.0, "Preparing the audio…")
 
+    if not job.segments and job.transcript:
+        job.segments = [replace(s, translation="") for s in job.transcript]
     if not job.segments:
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "input"  # ffmpeg detects the format itself
@@ -106,7 +121,7 @@ def run(job: Job, audio, terms: str, results) -> None:
                 label = f"Transcribing part {i + 1} of {len(chunks)}"
                 show = lambda note="": progress.progress(i / len(chunks), label + note)
                 show("…")
-                job.chunks[i] = transcribe(client, chunk, terms, lambda s: show(waiting(s)))
+                job.chunks[i] = transcribe(client, chunk, job.pair.spoken, terms, lambda s: show(waiting(s)))
         segments = join_sentences([s for i in sorted(job.chunks) for s in job.chunks[i]])
         if not segments:
             raise AppError("No speech found in this recording.")
@@ -120,10 +135,10 @@ def run(job: Job, audio, terms: str, results) -> None:
     def refresh():
         show_translation()
         with results.container():
-            show_side_by_side(job.segments, pending="…")
+            show_side_by_side(job.segments, job.pair, pending="…")
 
     refresh()
-    for _ in translate(client, job.segments, terms, lambda s: show_translation(waiting(s))):
+    for _ in translate(client, job.segments, job.pair, terms, lambda s: show_translation(waiting(s))):
         refresh()
     if job.untranslated:
         raise AppError(f"{job.untranslated} lines could not be translated.")
@@ -138,45 +153,47 @@ def plain(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+\-.!|$~:<>&])", r"\\\1", text)
 
 
-def show_side_by_side(segments: list[Segment], pending: str = "") -> None:
+def show_side_by_side(segments: list[Segment], pair: Pair, pending: str = "") -> None:
     st.table([
-        {"Time": plain(clock(s.start)), "English": plain(s.en),
-         "Vietnamese": plain(s.vi or pending or text_of(s, "vi"))}
+        {"Time": plain(clock(s.start)), NAMES[pair.spoken]: plain(s.text),
+         NAMES[pair.target]: plain(s.translation or pending or text_of(s, "translation"))}
         for s in segments
     ], hide_index=True)
 
 
-def show_one_language(segments: list[Segment], language: str) -> None:
+def show_one_language(segments: list[Segment], part: str) -> None:
     st.markdown("\n\n".join(
-        f"**{plain(clock(s.start))}** {plain(text_of(s, language))}" for s in segments))
+        f"**{plain(clock(s.start))}** {plain(text_of(s, part))}" for s in segments))
 
 
-def show_results(segments: list[Segment], name: str, key: str) -> None:
+def show_results(segments: list[Segment], pair: Pair, name: str, key: str) -> None:
     def download(label, data, filename, mime="text/plain"):
         st.download_button(label, data.encode("utf-8"), filename, mime, on_click="ignore",
                            key=f"{key}-{label}")
 
-    both, english, vietnamese = st.tabs(["Side by side", "English", "Vietnamese"])
+    both, said, translated = st.tabs(["Side by side", NAMES[pair.spoken], NAMES[pair.target]])
     with both:
-        download("Download both (.txt)", to_txt(segments, ("en", "vi")), f"{name}.en-vi.txt")
-        show_side_by_side(segments)
-    for tab, language, title in ((english, "en", "English"), (vietnamese, "vi", "Vietnamese")):
+        download("Download both (.txt)", to_txt(segments, ("text", "translation")),
+                 f"{name}.{pair.spoken}-{pair.target}.txt")
+        show_side_by_side(segments, pair)
+    for tab, part, language in ((said, "text", pair.spoken), (translated, "translation", pair.target)):
+        title = NAMES[language]
         with tab:
             with st.container(horizontal=True):
-                download(f"Download {title} (.txt)", to_txt(segments, (language,)),
+                download(f"Download {title} (.txt)", to_txt(segments, (part,)),
                          f"{name}.{language}.txt")
-                download(f"Download {title} subtitles (.srt)", to_srt(segments, language),
+                download(f"Download {title} subtitles (.srt)", to_srt(segments, part),
                          f"{name}.{language}.srt", "application/x-subrip")
-            show_one_language(segments, language)
+            show_one_language(segments, part)
 
 
 def show_hero() -> None:
     st.html("""
         <div class="hero">
           <div class="eyebrow">Lazy Translate</div>
-          <h1>English audio, <em>in Vietnamese.</em></h1>
-          <p class="lead">Upload a recording or use your microphone. Get the English transcript
-          and the Vietnamese translation side by side, ready to download.</p>
+          <h1>Every word, <em>translated.</em></h1>
+          <p class="lead">Upload a recording, use your microphone or translate live. Get an English
+          or Japanese transcript with its translation side by side, ready to download.</p>
         </div>
     """)
 
@@ -217,13 +234,13 @@ def choose_audio(running: bool):
                     {{ display: none; }}</style>""")
     with st.container(key="upload_panel"):
         st.html('<div class="card-label">Upload a file</div>')
-        upload = st.file_uploader("English recording (.m4a, up to 200 MB and 2 hours)",
+        upload = st.file_uploader("Recording (.m4a, up to 200 MB and 2 hours)",
                                   type=["m4a"], key="upload", disabled=running)
         if upload:
             st.audio(upload, format="audio/mp4")
     with st.container(key="record_panel"):
         st.html('<div class="card-label">Record</div>')
-        recording = st.audio_input("Speak in English", key="recording", disabled=running)
+        recording = st.audio_input("Record your voice", key="recording", disabled=running)
         st.caption("Best for up to 20 minutes. Keep this page open and your screen on: "
                    "the recording is only sent when you stop.")
         if recording:
@@ -232,6 +249,17 @@ def choose_audio(running: bool):
     if source == "record":
         return recording, "recording"
     return upload, Path(upload.name).stem if upload else ""
+
+
+def choose_languages(disabled: bool) -> Pair:
+    with st.container(horizontal=True, key="languages"):
+        spoken = st.segmented_control("From", list(TARGETS), format_func=NAMES.get, default="en",
+                                      required=True, key="spoken", disabled=disabled)
+        # One control per spoken language, because the choices differ.
+        target = st.segmented_control("To", TARGETS[spoken], format_func=NAMES.get, required=True,
+                                      default=TARGETS[spoken][0], key=f"target-{spoken}",
+                                      disabled=disabled)
+    return Pair(spoken, target)
 
 
 def ask_terms(disabled: bool) -> str:
@@ -246,8 +274,10 @@ def ask_terms(disabled: bool) -> str:
 def live_started() -> None:
     """Start was pressed and the microphone is on: give the browser a token."""
     session = {"id": st.session_state.live.start}
+    pair = st.session_state.live_pair
     try:
-        session |= live.create_session(secret("GEMINI_API_KEY"), st.session_state.get("terms", "").strip())
+        session |= live.create_session(secret("GEMINI_API_KEY"), pair,
+                                       st.session_state.get("terms", "").strip())
     except AppError as error:
         session["error"] = str(error)
     st.session_state.live_session = session
@@ -258,12 +288,12 @@ def live_done() -> None:
     result = st.session_state.live.done or {}
     segments = live.to_segments(result.get("rows"))
     if segments:
-        st.session_state.live_job = Job(segments=segments)
+        st.session_state.live_job = Job(st.session_state.live_pair, segments=segments)
     st.session_state.live_session = None
     st.session_state.live_active = False
 
 
-def show_live() -> tuple[Job | None, str]:
+def show_live(pair: Pair) -> tuple[Job | None, str]:
     """Draw the real-time panel. Returns the last finished session, if there is one."""
     active = st.session_state.get("live_active", False)
     running = st.session_state.get("running", False)
@@ -271,13 +301,16 @@ def show_live() -> tuple[Job | None, str]:
     if not secret("GEMINI_API_KEY"):
         st.caption("To use real-time translation, add GEMINI_API_KEY to the app's secrets.")
         return None, ""
+    if not active:
+        st.session_state.live_pair = pair  # fixed while a session is running
     terms = ask_terms(disabled=active or running)
     live_component(
         key="live", data={"session": st.session_state.get("live_session"), "active": active},
         on_start_change=live_started, on_done_change=live_done,
     )
     st.caption("Your microphone is sent to Google Gemini while this is on. On its free tier, Google may "
-               "use it to improve its products, so ask the people you record first. Keep this page open. Save or download the result before starting again.")
+               "use it to improve its products, so ask the people you record first. Keep this page open. Save or "
+               "download the result before starting again.")
     return None if active else st.session_state.get("live_job"), terms
 
 
@@ -289,7 +322,7 @@ def save(job: Job, default_name: str) -> None:
     name = st.session_state[f"name-{job.id}"].strip() or default_name
     job.save_error = ""
     try:
-        storage.save(secret("DATABASE_URL"), user_id(), job.id, name, job.segments)
+        storage.save(secret("DATABASE_URL"), user_id(), job.id, name, job.segments, job.pair)
     except AppError as error:
         job.save_error = str(error)
     else:
@@ -343,7 +376,7 @@ def show_history(running: bool) -> None:
             with st.container(horizontal=True, vertical_alignment="center",
                               horizontal_alignment="distribute", key=f"history-row-{item.id}"):
                 date = item.created_at.astimezone(timezone()).strftime("%d %b %Y, %H:%M")
-                st.markdown(f"**{plain(item.name)}**  \n{date} · {plain(clock(item.duration))}",
+                st.markdown(f"**{plain(item.name)}**  \n{date} · {plain(clock(item.duration))} · {item.pair}",
                             width="content")
                 if st.button("Open", key=f"open-{item.id}", disabled=running):
                     open_saved(item)
@@ -362,7 +395,7 @@ def open_saved(item: storage.Saved) -> None:
     try:
         segments = storage.load(url, user_id(), item.id)
         st.markdown(f"**{plain(item.name)}**")
-        show_results(segments, item.name, key="saved")
+        show_results(segments, item.pair, item.name, key="saved")
         with st.popover("Delete"):
             st.write("This can't be undone.")
             if st.button("Delete permanently", key="delete"):
@@ -400,19 +433,20 @@ def main() -> None:
 
 def show_translator(running: bool) -> None:
     with st.container(key="input_card"):
+        pair = choose_languages(running or st.session_state.get("live_active", False))
         audio, name = choose_audio(running)
         if st.session_state.source == "live":
-            (job, terms), name = show_live(), "Live session"
+            (job, terms), name = show_live(pair), "Live session"
         elif audio:
             terms = ask_terms(disabled=running)
-            job = get_job(audio, terms)
+            job = get_job(audio, terms, pair)
         else:
             job = None
         if not job:
             st.session_state.running = False
             return
         if not job.done:
-            label = ("Retry translation" if job.segments
+            label = ("Retry translation" if job.segments else "Translate" if job.transcript
                      else "Continue" if job.chunks else "Transcribe and translate")
             st.button(label, key="go", on_click=start, disabled=running)
         status = st.container()
@@ -435,7 +469,7 @@ def show_translator(running: bool) -> None:
     if job.segments:
         with results.container():
             show_save(job, name)
-            show_results(job.segments, name, key="current")
+            show_results(job.segments, job.pair, name, key="current")
 
 
 main()
