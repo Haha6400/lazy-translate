@@ -1,82 +1,152 @@
-/* Colors and fonts shared with Streamlit's own widgets are in .streamlit/config.toml */
+/* Colors and fonts shared with Streamlit's own widgets are in .streamlit/config.toml.
+   The drawings in art/ arrive as variables: --house, --roof, --arch, --shade and --grain. */
 :root {
-  --ink: #131a26;
-  --muted: #62636a;
-  --purple: #7d2ba3;
-  --lavender: #e2c6e6;
-  --card: #ede8d9;
-  --line: #ddd7c6;
+  --ink: #22101f;
+  --paper: #fbf4f0;
+  --wall: #d9765a;
+  --red: #e8502f;
+  --yellow: #f2c144;
+  --green: #56ae57;
+  --sky: #8fd3f7;
+  --edge: 3px solid var(--ink);
+  --bold-edge: 3.5px solid var(--ink);
+  --side: clamp(14px, 4vw, 36px);  /* space between a card and its contents */
+  --serif: "Young Serif", Georgia, serif;
 }
 
+[data-testid="stApp"] { background: var(--grain) var(--paper); }
 [data-testid="stHeader"] { background: transparent; }
-[data-testid="stMainBlockContainer"] { max-width: 860px; padding-top: 5.5rem; }
+[data-testid="stMainBlockContainer"] { max-width: calc(860px + 2rem); padding: 3.5rem 1rem 4.5rem; overflow-x: clip; }
+.st-key-account a { color: inherit; text-decoration: none; pointer-events: none; }
+.st-key-account [data-testid="stCaptionContainer"] { color: var(--ink); opacity: 1; }
+.st-key-account button p { font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
 
 /* Hero */
-.hero { text-align: center; }
-.hero .eyebrow, .hero .facts, .card-label {
-  font-size: 0.75rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
-}
-.hero .eyebrow, .hero .facts { color: var(--muted); }
-.hero .eyebrow::before { content: "●"; color: var(--purple); font-size: 0.6rem; margin-right: 0.6em; }
+.hero { text-align: center; color: var(--ink); }
+.hero .name { font-size: 0.9rem; font-weight: 700; }
 .hero h1 {
-  font-family: "Instrument Serif", Georgia, serif; font-weight: 400; color: var(--ink);
-  font-size: clamp(3rem, 10vw, 5rem); line-height: 1.05; letter-spacing: -0.03em;
-  margin: 1.5rem 0; padding: 0;
+  font-family: var(--serif); font-weight: 400; color: var(--ink); text-transform: uppercase;
+  font-size: clamp(2.1rem, 6.4vw, 3.25rem); line-height: 1.08; letter-spacing: 0; text-wrap: balance;
+  margin: 0.75rem 0; padding: 0;
 }
-.hero h1 em {
-  padding: 0 0.1em; white-space: nowrap;
-  background: linear-gradient(var(--lavender), var(--lavender)) center 60% / 100% 74% no-repeat;
-}
-.hero .lead { color: #4b4d55; font-size: 1.2rem; line-height: 1.55; max-width: 41rem; margin: 0 auto 0.75rem; }
-.hero .facts { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem 2rem; margin: 0.75rem 0 1.5rem; }
+.hero .lead { font-size: 1.06rem; font-weight: 500; line-height: 1.5; max-width: 39rem; margin: 0 auto; }
 
-/* Buttons */
-[data-testid="stButton"] button, [data-testid="stDownloadButton"] button,
-[data-testid="stPopover"] button {
-  border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 600;
+/* The house. The drawing keeps its height on phones and runs off both sides of the screen. */
+.house {
+  height: clamp(270px, 39vw, 340px); background: var(--house) center / 100% 100% no-repeat;
+}
+.roof {
+  position: relative; height: 72px; margin: -3px -1rem -2px;
+  background: var(--roof) center / 100% 100% no-repeat;
+}
+.st-key-ground_floor {
+  border: var(--bold-edge); background: var(--shade) top / 100% 240px no-repeat, var(--wall);
+}
+.st-key-picker { padding: 20px var(--side); gap: 12px; }
+.st-key-picker > * { flex: 1 1 190px; }
+.st-key-picker [data-testid="stButton"], .st-key-picker button { width: 100%; }
+.st-key-input_card, .st-key-sign_in_card {
+  width: auto; margin: 0 var(--side) 28px; padding: clamp(18px, 4vw, 32px);
+  border: var(--bold-edge); border-radius: 6px; background: var(--paper);
+}
+.st-key-sign_in_card { margin-top: 28px; }
+.facts {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 28px; padding: 12px 16px;
+  background: var(--ink); color: var(--paper); font-size: 0.875rem; font-weight: 600;
+}
+h2.card-title {
+  font-family: var(--serif); font-weight: 400; color: var(--ink);
+  font-size: 2rem; line-height: 1.15; letter-spacing: 0; margin: 0; padding: 0;
+}
+
+/* Results and saved transcripts */
+.st-key-result_card:has([data-testid="stTable"]) {
+  margin-top: 1.5rem; padding: clamp(18px, 4vw, 36px); border: var(--bold-edge); background: var(--paper);
+}
+.st-key-history_card {
+  margin-top: 1.5rem; border: var(--bold-edge); background: var(--paper); overflow: hidden; gap: 0;
+  border-radius: clamp(60px, 14vw, 120px) clamp(60px, 14vw, 120px) 0 0; padding-bottom: 1rem;
+}
+.st-key-history_card > :not(:first-child) { padding: 0.9rem clamp(18px, 5vw, 40px) 0; }
+.arch {
+  height: 124px; display: flex; align-items: center; justify-content: center;
+  border-bottom: var(--bold-edge); background: var(--arch) center / 100% 100% no-repeat var(--green);
+}
+.arch h2 {
+  font-family: var(--serif); font-weight: 400; font-size: 1.5rem; line-height: 1.2; letter-spacing: 0;
+  color: var(--ink); margin: 0; padding: 8px 22px; border: var(--bold-edge); border-radius: 6px; background: var(--paper);
+}
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-history-row-"]) ~ [data-testid="stLayoutWrapper"] > [class*="st-key-history-row-"] {
+  border-top: var(--edge); padding-top: 0.9rem;
+}
+[class*="st-key-history-row-"] { flex-wrap: nowrap; }
+[class*="st-key-history-row-"] > :first-child { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+[class*="st-key-history-row-"] > :last-child { flex: none; }
+[class*="st-key-history-row-"] [data-testid="stMarkdown"] p { font-size: 0.9rem; font-weight: 500; }
+[class*="st-key-history-row-"] strong { font-size: 1rem; font-weight: 700; }
+[class*="st-key-history-row-"] [data-testid="stButton"] button[kind="secondary"] { background: var(--sky); }
+
+[data-testid="stTable"] *, [data-testid="stTable"] { border: 0; }
+[data-testid="stTable"] th { font-weight: 700; color: var(--ink); border-bottom: var(--edge); }
+[data-testid="stTable"] td { padding: 0.8rem 0.6rem; vertical-align: top; border-bottom: 1.5px solid var(--ink); }
+[data-testid="stTable"] td:first-child { font-weight: 700; }
+
+/* Buttons: yellow is the open tab, red starts something, blue is a chosen language */
+[data-testid="stButton"] button:not([kind="tertiary"]), [data-testid="stDownloadButton"] button,
+[data-testid="stPopover"] button, [data-testid="stFileUploaderDropzone"] button {
+  min-height: 48px; padding: 0.5rem 1.4rem; border: var(--edge); border-radius: 6px;
+  background: #fff; color: var(--ink);
 }
 [data-testid="stButton"] button p, [data-testid="stDownloadButton"] button p,
-[data-testid="stPopover"] button p { font-weight: 600; }
-.st-key-go button, .st-key-sign_in button { background: var(--ink); border: 1px solid var(--ink); color: #fff; }
-.st-key-go button:hover, .st-key-sign_in button:hover { background: #2b3547; border-color: #2b3547; color: #fff; }
-.st-key-go button:disabled { opacity: 0.45; }
-
-/* Tabs: the open one is lavender, like the headline, and bold */
-.st-key-picker button { background: #fff; border: 1px solid #cfc9b9; color: #4b4d55; }
-.st-key-picker button p { font-weight: 500; }
-.st-key-picker button:hover { background: #fff; border-color: var(--lavender); color: var(--ink); }
-.st-key-picker button[data-testid="stBaseButton-primary"],
-.st-key-picker button[data-testid="stBaseButton-primary"]:hover {
-  background: var(--lavender); border-color: var(--lavender); color: var(--ink);
-}
-.st-key-picker button[data-testid="stBaseButton-primary"] p { font-weight: 700; }
-.st-key-picker button:disabled { opacity: 0.55; }
-
-.st-key-account a { color: inherit; text-decoration: none; pointer-events: none; }
-
-/* Cards */
-.st-key-input_card, .st-key-history_card, .st-key-result_card:has([data-testid="stTable"]) {
-  background: var(--card); border: 1px solid var(--line); border-radius: 20px;
-  padding: 2rem 2.25rem; box-shadow: 0 12px 32px rgb(60 45 20 / 8%);
-}
-.card-label { color: var(--purple); }
-h2.card-title {
-  font-family: "Instrument Serif", Georgia, serif; font-weight: 400; color: var(--ink);
-  font-size: 2.5rem; line-height: 1.1; letter-spacing: -0.02em; margin: 0; padding: 0;
+[data-testid="stPopover"] button p, [data-testid="stFileUploaderDropzone"] button p { font-weight: 700; }
+[data-testid="stButton"] button[kind="primary"] { background: var(--red); }
+.st-key-picker button[kind="primary"], .st-key-picker button[kind="primary"]:disabled { background: var(--yellow); }
+.st-key-picker button p { font-weight: 600; }
+.st-key-picker button[kind="primary"] p { font-weight: 800; }
+[data-testid="stFileUploaderDropzone"] button { background: var(--yellow); }
+/* the small buttons beside a chosen file: remove and replace */
+[data-testid="stFileUploaderDropzone"] [data-testid="stFileChips"] button { padding: 0; min-width: 48px; background: #fff; }
+[data-testid="stFileChips"] [data-testid="stFileChipDeleteBtn"] button { border-color: transparent; background: transparent; }
+[data-testid="stMain"] button:hover:not(:disabled), [role="dialog"] button:hover:not(:disabled) { filter: brightness(1.06); }
+[data-testid="stButton"] button:disabled, [data-testid="stButtonGroup"] button:disabled,
+[data-testid="stButtonGroup"] button[data-disabled] { opacity: 0.55; }
+[data-testid="stMain"] button:focus-visible, [role="dialog"] button:focus-visible {
+  outline: 4px solid #2a5fe0; outline-offset: 2px; box-shadow: none;
 }
 
-[class*="st-key-history-row-"] { border-bottom: 1px solid #d3ccb8; padding-bottom: 0.9rem; }
-.st-key-save button { background: var(--ink); border: 1px solid var(--ink); color: #fff; }
-.st-key-save button:hover { background: #2b3547; border-color: #2b3547; color: #fff; }
+/* Inputs */
+[data-testid="stWidgetLabel"] p { font-weight: 700; }
+.st-key-languages { gap: 18px 32px; }
+[data-testid="stButtonGroup"] [role="radiogroup"] { flex-wrap: wrap; gap: 8px; }
+/* !important: Streamlit recolors the chosen button, and hides the border of the one after it */
+[data-testid="stButtonGroup"] button {
+  min-height: 44px; margin: 0; padding: 0 14px; border: var(--edge) !important; border-radius: 6px;
+  background: #fff; color: var(--ink) !important;
+}
+[data-testid="stButtonGroup"] button p { font-weight: 600; }
+[data-testid="stButtonGroup"] button[aria-checked="true"] { background: var(--sky) !important; }
+[data-testid="stButtonGroup"] button[aria-checked="true"] p { font-weight: 800; }
+[data-testid="stFileUploaderDropzone"] { border: 3px dashed var(--ink); border-radius: 6px; background: #fff; padding: 16px; }
+[data-testid="stFileUploaderDropzone"] span { color: var(--ink); }
+[data-testid="stAudioInput"] > div:last-of-type {
+  height: auto; min-height: 76px; border: var(--edge); border-radius: 6px; background: #fff;
+}
+[data-testid="stAudioInputActionButton"] {
+  flex: none; width: 48px; min-width: 48px; height: 48px; padding: 0; margin-right: 8px; justify-content: center;
+  border: var(--edge); border-radius: 50%; background: var(--red); color: var(--ink);
+}
+[data-testid="stAudioInputActionButton"]:hover { color: var(--ink); }
+[data-testid="stAudioInputWaveformTimeCode"] { font-family: inherit; font-weight: 700; color: var(--ink); }
+[role="tablist"] button[role="tab"] p, [role="tablist"] [role="tab"] p { font-weight: 600; color: var(--ink); }
+[role="tablist"] [role="tab"][aria-selected="true"] p { font-weight: 800; }
+[data-testid="stTextInputRootElement"] { min-height: 48px; border: var(--edge); border-radius: 6px; background: #fff; }
+[data-testid="stCaptionContainer"] { color: var(--ink); opacity: 1; }
 
-/* Results */
-[data-testid="stTable"] *, [data-testid="stTable"] { border: 0; }
-[data-testid="stTable"] th, [data-testid="stTable"] td { border-bottom: 1px solid #d3ccb8; }
-[data-testid="stTable"] td { padding: 0.8rem 0.6rem; vertical-align: top; }
-[data-testid="stTable"] td:first-child { color: var(--purple); font-weight: 600; }
+/* Windows that open over the page */
+[role="dialog"], [data-testid="stPopoverBody"] { border: var(--bold-edge); border-radius: 6px; box-shadow: none; }
+[role="dialog"] h2 { font-family: var(--serif); font-weight: 400; }
+[data-testid="stAlertContainer"] { border: var(--edge); border-radius: 6px; color: var(--ink); font-weight: 600; }
 
 @media (max-width: 640px) {
-  [data-testid="stMainBlockContainer"] { padding-top: 4rem; }
-  .st-key-input_card, .st-key-history_card, .st-key-result_card:has([data-testid="stTable"]) { padding: 1.5rem 1.1rem; }
-  .hero .lead { font-size: 1.05rem; }
+  .house { margin: 0 -1rem; }
 }

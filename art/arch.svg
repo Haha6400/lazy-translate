@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 124" preserveAspectRatio="xMidYMid slice">
+<!-- The forest behind "Saved transcripts". -->
+<defs>
+<filter id="stipple" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="4" result="n"/>
+<feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  3 0 0 0 -1" result="d"/>
+<feComposite in="SourceAlpha" in2="d" operator="arithmetic" k1="0" k2="1" k3="1" k4="-1" result="s"/>
+<feComponentTransfer in="s" result="t"><feFuncA type="linear" slope="7"/></feComponentTransfer>
+<feFlood flood-color="#22101f" flood-opacity="0.3"/>
+<feComposite in2="t" operator="in"/>
+<feComposite in2="SourceAlpha" operator="in"/>
+</filter>
+<linearGradient id="down" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0.12"/><stop offset="1" stop-color="#000" stop-opacity="0.62"/></linearGradient>
+</defs>
+<g stroke="#22101f" stroke-width="3.5" stroke-linejoin="round"><path d="M96 -4h54v132h-54zM710 -4h54v132h-54z" fill="#8fd3f7"/><path d="M150 -4h30v132h-30zM680 -4h30v132h-30z" fill="#2a5fe0"/><path d="M212 -4h48v132h-48zM600 -4h48v132h-48z" fill="#f2c144"/><path d="M150 96C162 80 176 82 184 88C198 68 222 72 228 86C240 84 250 90 254 96Z" fill="#fff"/><path d="M614 52C626 36 640 38 648 44C662 24 686 28 692 42C704 40 714 46 718 52Z" fill="#fff"/></g><rect width="860" height="124" fill="url(#down)" filter="url(#stipple)"/>
+</svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 80" preserveAspectRatio="none">
+<!-- The roof over the main card. It stretches to the width of the card. -->
+<defs>
+<filter id="stipple" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="4" result="n"/>
+<feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  3 0 0 0 -1" result="d"/>
+<feComposite in="SourceAlpha" in2="d" operator="arithmetic" k1="0" k2="1" k3="1" k4="-1" result="s"/>
+<feComponentTransfer in="s" result="t"><feFuncA type="linear" slope="7"/></feComponentTransfer>
+<feFlood flood-color="#22101f" flood-opacity="0.3"/>
+<feComposite in2="t" operator="in"/>
+<feComposite in2="SourceAlpha" operator="in"/>
+</filter>
+<linearGradient id="down" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0.12"/><stop offset="1" stop-color="#000" stop-opacity="0.62"/></linearGradient>
+<pattern id="tiles" width="18" height="60" patternUnits="userSpaceOnUse"><path d="M9 0V60" stroke="#22101f" stroke-width="3"/></pattern>
+</defs>
+<path d="M2 66C50 58 72 34 92 4H908C928 34 950 58 998 66Z" fill="#56ae57"/>
+<path d="M66 40C78 28 86 16 92 4H908C914 16 922 28 934 40V66H66Z" fill="url(#tiles)"/>
+<path d="M2 66C50 58 72 34 92 4H908C928 34 950 58 998 66Z" fill="url(#down)" filter="url(#stipple)"/>
+<g stroke="#22101f" stroke-width="3.5" stroke-linejoin="round"><path d="M2 66C50 58 72 34 92 4H908C928 34 950 58 998 66Z" fill="none" vector-effect="non-scaling-stroke"/><path d="M2 66H998L982 78H18Z" fill="#fbf4f0" vector-effect="non-scaling-stroke"/></g>
+</svg>

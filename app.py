@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import re
 import tempfile
@@ -37,6 +38,14 @@ try {
   page.head.append(link);
 } catch { /* not allowed here: the default icon stays */ }
 </script>"""
+
+
+@st.cache_data
+def art_css() -> str:
+    """The drawings in art/ as CSS variables. st.html removes inline SVG, so they are backgrounds."""
+    images = (f'--{f.stem}: url("data:image/svg+xml;base64,{base64.b64encode(f.read_bytes()).decode()}");'
+              for f in sorted((HERE / "art").glob("*.svg")))
+    return f"<style>:root {{ {' '.join(images)} }}</style>"
 
 
 @dataclass
@@ -203,32 +212,41 @@ def show_results(segments: list[Segment], pair: Pair, name: str, key: str) -> No
 def show_hero() -> None:
     st.html("""
         <div class="hero">
-          <div class="eyebrow">Lazy Translate</div>
-          <h1>Every word, <em>translated.</em></h1>
+          <div class="name">Lazy Translate</div>
+          <h1>Every word, translated.</h1>
           <p class="lead">Upload a recording, use your microphone or translate live, in English,
           Japanese or Vietnamese. See the transcript and translation side by side.</p>
         </div>
     """)
 
 
+def building():
+    """The house that holds the main card: the drawing with its roof, and the ground floor to fill."""
+    with st.container(key="building", gap=None):
+        st.html("""
+            <div class="house" role="img" aria-label="A tiled-roof house with tape reels for windows and
+            a cat in headphones asleep on its balcony. One side says Hello, the other Xin chào."></div>
+            <div class="roof"></div>
+        """)
+        return st.container(key="ground_floor", gap=None)
+
+
+def show_facts(*facts: str) -> None:
+    st.html(f'<div class="facts">{"".join(f"<span>{fact}</span>" for fact in facts)}</div>')
+
+
 def show_sign_in() -> None:
-    with st.container(horizontal=True, horizontal_alignment="center"):
-        st.button("Sign in with Google", key="sign_in", on_click=st.login)
-    st.html("""
-        <div class="hero"><div class="facts"><span>Only you can see what you save</span></div></div>
-    """)
+    with building():
+        with st.container(key="sign_in_card", horizontal_alignment="center"):
+            st.button("Sign in with Google", key="sign_in", on_click=st.login, type="primary")
+        show_facts("Only you can see what you save")
 
 
 def show_picker(running: bool) -> None:
-    with st.container(horizontal=True, horizontal_alignment="center", key="picker"):
+    with st.container(horizontal=True, key="picker"):
         for source, title in SOURCES.items():
             st.button(title, key=f"pick_{source}", on_click=pick, args=(source,), disabled=running,
                       type="primary" if source == st.session_state.source else "secondary")
-    st.html("""
-        <div class="hero"><div class="facts">
-          <span>Up to 2 hours</span><span>Text and subtitles</span><span>Saved only if you choose</span>
-        </div></div>
-    """)
 
 
 def pick(source: str) -> None:
@@ -353,7 +371,7 @@ def show_save(job: Job, default_name: str) -> None:
     with st.container(horizontal=True, vertical_alignment="bottom"):
         st.text_input("Name", value=job.saved_name or default_name, max_chars=100,
                       key=f"name-{job.id}")
-        st.button("Save", key="save", on_click=save, args=(job, default_name))
+        st.button("Save", key="save", on_click=save, args=(job, default_name), type="primary")
         with st.popover("Discard", key="discard_menu"):
             st.write("Remove this result without saving it? This can't be undone.")
             st.button("Discard result", key="discard", on_click=discard, args=(job,))
@@ -366,7 +384,7 @@ def show_history(running: bool) -> None:
     if not url or not user_id():
         return
     with st.container(key="history_card"):
-        st.html('<div class="card-label">Saved transcripts</div>')
+        st.html('<div class="arch"><h2>Saved transcripts</h2></div>')
         try:
             # After an update, an open page can still hold entries made by the previous version.
             if not all(isinstance(i, storage.Saved) for i in st.session_state.get("history", [None])):
@@ -416,6 +434,7 @@ def open_saved(item: storage.Saved) -> None:
 
 def main() -> None:
     st.set_page_config(page_title="Lazy Translate", page_icon=str(HERE / "static/icon.png"))
+    st.html(art_css())
     st.html(HERE / "style.css")
     st.html(PHONE_ICON, unsafe_allow_javascript=True)
     running = st.session_state.get("running", False)
@@ -431,15 +450,17 @@ def main() -> None:
     st.session_state.setdefault("source", "upload")
     locked = running or st.session_state.get("live_active", False)
     show_hero()
-    show_picker(locked)
-    translator = st.container()
+    with building():
+        show_picker(locked)
+        card = st.container(key="input_card")
+        show_facts("Up to 2 hours", "Text and subtitles", "Saved only if you choose")
+    result_card = st.container(key="result_card")  # drawn as a card once it holds a table
     show_history(locked)  # drawn first, so it stays visible during a long translation
-    with translator:
-        show_translator(running)
+    show_translator(running, card, result_card)
 
 
-def show_translator(running: bool) -> None:
-    with st.container(key="input_card"):
+def show_translator(running: bool, card, result_card) -> None:
+    with card:
         st.html(f'<h2 class="card-title">{SOURCES[st.session_state.source]}</h2>')
         pair = choose_languages(running or st.session_state.get("live_active", False))
         audio, name = choose_audio(running)
@@ -459,10 +480,10 @@ def show_translator(running: bool) -> None:
         if not job.done:
             label = ("Retry translation" if job.segments else "Translate" if job.transcript
                      else "Continue" if job.chunks else "Transcribe and translate")
-            st.button(label, key="go", on_click=start, disabled=running)
+            st.button(label, key="go", on_click=start, disabled=running, type="primary")
         status = st.container()
 
-    with st.container(key="result_card"):  # drawn as a card once it holds a table
+    with result_card:
         results = st.empty()
     if running:
         job.error = ""

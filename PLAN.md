@@ -50,6 +50,7 @@ Browser <── transcript, translation, downloads
 lazy-translate/
 ├── app.py                  # FE: the Streamlit page
 ├── style.css               # page design
+├── art/                    # drawings used by style.css
 ├── components/live.*       # real-time panel (JavaScript, HTML, CSS)
 ├── core/                   # BE: no Streamlit imports, so it is easy to test
 │   ├── languages.py        # language pairs, and measuring text without spaces
@@ -188,7 +189,7 @@ One page, usable on a phone.
 - Streamlit reruns the script on every click. Keep results in `st.session_state`, keyed by a hash of the file, so switching tabs or downloading never repeats API calls.
 - Save each finished chunk and batch there too, so a retry continues where it stopped.
 - Use `st.file_uploader(type=["m4a"])`, `st.audio`, `st.progress`, `st.tabs` and `st.download_button`. Custom JavaScript only for the real-time panel.
-- Colors and fonts are in `.streamlit/config.toml`; the rest of the design is in `style.css`. It relies on Streamlit's internal element names, so check the page after upgrading Streamlit.
+- Colors and fonts are in `.streamlit/config.toml`; the rest of the design is in `style.css`. The drawings are SVG files in `art/`, passed to `style.css` as variables because `st.html` removes inline SVG. It relies on Streamlit's internal element names, so check the page after upgrading Streamlit.
 - Record with `st.audio_input` (16 kHz WAV, about 2 MB per minute). The audio is only sent when recording stops, so closing the page early loses it. Offer the recording as a download, since nothing is stored.
 
 ## 6. Deployment and privacy
