@@ -174,10 +174,24 @@ export class Transcript {
   // Add what was said. In a conversation, only the part in this transcript's own language.
   hear(text, label, time) {
     if (!this.heard) return this.add("text", text, time);
-    const [spoken, target] = this.pair.split("-");
-    for (const [language, part] of splitLanguages(text, label)) {
-      if (language === spoken) this.add("text", part, time);
-      else if (language === target && part.trim()) {
+    const languages = this.pair.split("-");
+    for (let [language, part] of splitLanguages(text, label)) {
+      const { unsure } = this;
+      if (!languages.includes(language)) {
+        // Unclear speech and foreign words get another label, such as English. They belong to whoever is speaking.
+        if (time - this.speaker?.time < 3) language = this.speaker.language;
+        else {
+          if (part.trim()) this.unsure = { start: unsure?.start ?? time, end: time, text: (unsure?.text ?? "") + part };
+          continue;
+        }
+      } else if (unsure) {
+        if (time - unsure.end < 3) part = unsure.text + part;
+        else this.keepUnsure();
+        this.unsure = null;
+      }
+      this.speaker = { language, time };
+      if (language === languages[0]) this.add("text", part, time);
+      else if (part.trim()) {
         if (!this.interrupted || !this.turn) this.turn = {};
         this.turn.end = time;
         this.heard.push({ time, text: part, turn: this.turn });
@@ -185,6 +199,18 @@ export class Transcript {
         this.interrupted = true;
       }
     }
+  }
+
+  // Never lose speech that neither speaker claimed. Both transcripts of a conversation hear it, so it's kept
+  // where it was translated. Vietnamese also keeps it without a translation, since it's written in the same letters.
+  keepUnsure() {
+    const { unsure, block } = this;
+    this.unsure = null;
+    const translated = block?.translation.text.trim() && !block.text.text.trim();
+    if (!unsure || !(translated || this.pair.startsWith("vi"))) return false;
+    this.add("text", unsure.text, unsure.start);
+    this.block.start = Math.min(this.block.start, unsure.start);
+    return true;
   }
 
   heardBetween(from, to) { return this.heard.filter(({ time }) => time > from && time <= to); }
@@ -235,11 +261,12 @@ export class Transcript {
     }
     stream.marks.push([stream.text.length, time, this.busySince]);
     stream.text += text;
-    this.block.end = time;
+    this.block.end = Math.max(this.block.end, time);
   }
 
   // Move whatever is complete into rows. Returns true if anything changed.
   settle(time) {
+    if (time - this.unsure?.end > 3 && this.keepUnsure()) return true;
     const block = this.block;
     if (!block) return false;
     const quiet = time - block.end;
@@ -284,6 +311,7 @@ export class Transcript {
   }
 
   close() {
+    this.keepUnsure();
     const block = this.block;
     if (!block) return;
     const source = sentences(block.text), translated = this.translated();
@@ -546,7 +574,7 @@ class Live {
   row({ start, text, translation }, { spoken, target }) {
     const row = document.createElement("div");
     row.className = "row";
-    const cells = [["text", text, spoken], ["translation", translation || "…", target]];
+    const cells = [["text", text || "[unclear]", spoken], ["translation", translation || "…", target]];
     // In a conversation, each language keeps its own column.
     if (this.links[0].spoken !== spoken) cells.reverse();
     for (const [name, content, lang] of [["time", clock(start)], ...cells]) {

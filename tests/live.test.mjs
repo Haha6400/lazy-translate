@@ -202,3 +202,35 @@ test("turns are shown on their own rows before they are finished", () => {
   assert.deepEqual(t.pending.map((r) => [r.start, r.text, r.translation]), [
     [1, "Em tên là Mai.", "私の名前はマイです。"], [3.5, "Có phòng nào rẻ", ""]]);
 });
+
+test("unclear speech that Gemini labels as another language keeps its text", () => {
+  // Recorded: Japanese with a strong Vietnamese accent, labelled as English.
+  const vi = new Transcript("vi-ja", true), ja = new Transcript("ja-vi", true);
+  for (const t of [vi, ja]) for (const [time, text] of [[25, " Kim"], [26, " Chita"]]) t.hear(text, "en", time);
+  vi.add("translation", "キム・チタ。", 27);
+  for (const t of [vi, ja]) { for (let time = 27; time < 40; time += 0.25) t.settle(time); t.close(); }
+  assert.deepEqual(vi.rows.map((r) => [r.start, r.text, r.translation]), [[25, "Kim Chita", "キム・チタ。"]]);
+  assert.deepEqual(ja.rows, []); // shown once, where it was translated
+});
+
+test("unclear speech is kept in the direction that translated it", () => {
+  const t = new Transcript("ja-vi", true);
+  t.hear(" Kara kimasta.", "en", 1);
+  t.add("translation", " Kara Kimasta.", 2);
+  t.close();
+  assert.deepEqual(t.rows.map((r) => [r.text, r.translation]), [["Kara kimasta.", "Kara Kimasta."]]);
+});
+
+test("foreign words belong to whoever is speaking", () => {
+  const vi = new Transcript("vi-ja", true), ja = new Transcript("ja-vi", true);
+  for (const t of [vi, ja]) {
+    t.hear(" Google", "en", 1); // at the start of a sentence
+    t.hear("の会議です。", "ja", 2);
+    t.hear(" Em gửi", "vi", 8);
+    t.hear(" file PowerPoint", "en", 9); // in the middle
+    t.hear(" cho anh.", "vi", 10);
+    t.close();
+  }
+  assert.deepEqual(vi.rows.map((r) => r.text), ["Em gửi file PowerPoint cho anh."]);
+  assert.deepEqual(ja.rows.map((r) => r.text), ["Googleの会議です。"]);
+});
