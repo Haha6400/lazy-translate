@@ -1,6 +1,7 @@
 """Translation, checked line by line."""
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from difflib import SequenceMatcher
 
 from groq import BadRequestError
@@ -67,7 +68,17 @@ def translate(client, segments: list[Segment], pair: Pair = Pair(),
 
     Finished lines are kept if this stops, so calling it again continues.
     Lines that fail every attempt keep an empty `translation`.
+    In a conversation, `text` is filled in too, where only the other language is known.
     """
+    if pair.both:
+        there, back = pair.directions
+        yield from translate(client, segments, there, on_wait)
+        flipped = [replace(s, text=s.translation, translation=s.text) for s in segments]
+        for _ in translate(client, flipped, back, on_wait):
+            for segment, flip in zip(segments, flipped):
+                segment.text = flip.translation
+            yield
+        return
     for batch in _batches([s for s in segments if not s.translation]):
         first = segments.index(batch[0])
         context = [s.text for s in segments[max(0, first - CONTEXT_SEGMENTS):first]]

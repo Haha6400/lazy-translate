@@ -2,7 +2,7 @@
 
 Upload an `.m4a` file, record in the browser or translate live, and get a transcript with its translation, as text or subtitles.
 
-Languages: English → Vietnamese, Japanese → Vietnamese, Japanese → English, Vietnamese → Japanese.
+Languages: English → Vietnamese, Japanese → Vietnamese, Japanese → English, Vietnamese → Japanese. Real-time translation can also follow a conversation in Vietnamese and Japanese, and translate each into the other.
 
 ## Run locally
 

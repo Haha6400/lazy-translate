@@ -19,8 +19,9 @@ button:focus-visible, a:focus-visible { outline: 4px solid var(--st-primary-colo
   padding: 0.8rem 0.25rem; border-bottom: 1.5px solid var(--ink); line-height: 1.5; font-size: 0.95rem;
 }
 .time { font-weight: 700; }
+.conversation .text { font-weight: 700; } /* what was said, in either column */
 .row > * { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .row { grid-template-columns: 1fr; gap: 0.25rem; }
-  .translation { font-weight: 600; }
+  .rows:not(.conversation) .translation { font-weight: 600; }
 }

@@ -9,7 +9,7 @@ from groq import APIConnectionError, AuthenticationError, BadRequestError, RateL
 
 from core import audio, groq_api
 from core.export import to_srt, to_txt
-from core.languages import Pair
+from core.languages import CONVERSATION, Pair
 from core.models import AppError, Chunk, Segment
 from core.transcribe import join_sentences, transcribe
 from core.translate import is_valid, make_prompt, translate
@@ -256,3 +256,21 @@ def test_vietnamese_lines_are_checked_against_japanese():
     assert not is_valid({"source": "Cảm ơn các bạn đã lắng nghe.", "translation": good}, source, pair)
     assert not is_valid({"source": source, "translation": "今日"}, source, pair)
     assert "です・ます" in make_prompt(pair) and "です・ます" not in make_prompt(Pair("ja", "vi"))
+
+
+# --- Conversations ---
+
+def test_conversation_retry_fills_in_whichever_language_is_missing():
+    client = FakeChat(good, good)
+    segments = [Segment(0, 0, 1, "Chào anh.", ""), Segment(1, 1, 2, "", "はい。", swapped=True),
+                Segment(2, 2, 3, "Vâng.", "はい。", swapped=True)]
+    list(translate(client, segments, CONVERSATION))
+    assert [(s.text, s.translation) for s in segments] == [
+        ("Chào anh.", "vi-0"), ("vi-1", "はい。"), ("Vâng.", "はい。")]
+    assert client.requests == [{"0": "Chào anh."}, {"1": "はい。"}]
+
+
+def test_conversation_downloads_put_what_was_said_first():
+    segments = [Segment(0, 0, 1, "Chào anh.", "こんにちは。"), Segment(1, 5, 6, "", "はい。", swapped=True)]
+    assert to_txt(segments, ("text", "translation")) == (
+        "[00:00] Chào anh.\nこんにちは。\n\n[00:05] はい。\n[not translated]\n")

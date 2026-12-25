@@ -11,7 +11,7 @@ import core.audio
 import core.storage
 import core.transcribe
 import core.translate
-from core.languages import Pair
+from core.languages import CONVERSATION, Pair
 from core.models import AppError, Chunk, Segment
 
 APP = str(Path(__file__).parent.parent / "app.py")
@@ -232,6 +232,28 @@ def test_finished_live_session_can_be_saved(page, database):
     assert not page.exception and has_results(page)
     page.button("save").click().run()
     assert [name for name, *_ in database.values()] == ["Live session"]
+
+
+def test_conversation_is_only_for_real_time(page, database):
+    from types import SimpleNamespace
+    page.secrets["GEMINI_API_KEY"] = "test"
+    spoken = lambda: page.segmented_control("spoken") if hasattr(page, "segmented_control") else page.button_group("spoken")
+    assert len(spoken().options) == 3
+    page.button("pick_live").click().run()
+    spoken().set_value("both").run()
+    assert not page.exception and page.session_state["live_pair"] == CONVERSATION
+
+    page.session_state["live_job"] = SimpleNamespace(
+        segments=[Segment(0, 0, 1, "Chào.", "こんにちは。"), Segment(1, 2, 3, "Vâng.", "はい。", True)],
+        done=True, untranslated=0, error="", id="live-1",
+        saved=None, saved_name="", save_error="", chunks={}, transcript=[], pair=CONVERSATION)
+    page.run()
+    assert not page.exception and [t.label for t in page.tabs] == ["Side by side", "Vietnamese", "Japanese"]
+    page.button("save").click().run()
+    assert [pair for *_, pair in database.values()] == [CONVERSATION]
+
+    page.button("pick_upload").click().run()
+    assert not page.exception and page.session_state["spoken"] == "vi"
 
 
 def test_discard_removes_the_result_without_saving(page, database):

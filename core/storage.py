@@ -21,6 +21,7 @@ create table if not exists transcripts (
 alter table transcripts add column if not exists user_id text;
 alter table transcripts add column if not exists spoken text not null default 'en';
 alter table transcripts add column if not exists target text not null default 'vi';
+alter table transcripts add column if not exists both_spoken boolean not null default false;
 create index if not exists transcripts_by_user on transcripts (user_id, created_at desc);
 """
 _ready: set[str] = set()  # databases whose schema is set up
@@ -39,22 +40,22 @@ def save(url: str, user_id: str, id: str, name: str, segments: list[Segment],
          pair: Pair) -> None:
     """Save a transcript. Saving the same id again replaces it, so retrying is safe."""
     rows = _run(url, """
-        insert into transcripts (id, user_id, name, duration, segments, spoken, target)
-        values (%s, %s, %s, %s, %s, %s, %s)
+        insert into transcripts (id, user_id, name, duration, segments, spoken, target, both_spoken)
+        values (%s, %s, %s, %s, %s, %s, %s, %s)
         on conflict (id) do update
         set name = excluded.name, duration = excluded.duration, segments = excluded.segments,
-            spoken = excluded.spoken, target = excluded.target
+            spoken = excluded.spoken, target = excluded.target, both_spoken = excluded.both_spoken
         where transcripts.user_id = excluded.user_id
         returning id
     """, (id, user_id, name, segments[-1].end, Jsonb([asdict(s) for s in segments]),
-          pair.spoken, pair.target))
+          pair.spoken, pair.target, pair.both))
     if not rows:
         raise AppError("This transcript belongs to another account.")
 
 
 def list_saved(url: str, user_id: str) -> list[Saved]:
     rows = _run(url, """
-        select id::text, name, duration, created_at, spoken, target from transcripts
+        select id::text, name, duration, created_at, spoken, target, both_spoken from transcripts
         where user_id = %s order by created_at desc
     """, (user_id,))
     return [Saved(*row[:4], Pair(*row[4:])) for row in rows]
@@ -66,7 +67,7 @@ def load(url: str, user_id: str, id: str) -> list[Segment]:
         raise AppError("This transcript has already been deleted.")
     # Transcripts saved before Japanese was added use "en" and "vi" as names.
     return [Segment(s["id"], s["start"], s["end"], s.get("text", s.get("en", "")),
-                    s.get("translation", s.get("vi", ""))) for s in rows[0][0]]
+                    s.get("translation", s.get("vi", "")), s.get("swapped", False)) for s in rows[0][0]]
 
 
 def delete(url: str, user_id: str, id: str) -> None:

@@ -21,12 +21,13 @@ MAX_ROWS = 10_000
 MAX_TEXT = 20_000
 
 
-def make_setup(pair: Pair) -> dict:
+def make_setup(pair: Pair, both: bool = False) -> dict:
+    """`both`: the other language is heard as well. Gemini stays silent for it, because of echoTargetLanguage."""
     instruction = f"Translate into natural spoken {NAMES[pair.target]}. Keep names and technical terms."
     return {
         "model": MODEL,
         "systemInstruction": {"parts": [{"text": instruction}]},
-        "inputAudioTranscription": {"languageCodes": [pair.spoken]},
+        "inputAudioTranscription": {"languageCodes": [pair.spoken, pair.target] if both else [pair.spoken]},
         "outputAudioTranscription": {},
         "generationConfig": {
             "responseModalities": ["AUDIO"],  # the only kind it offers; the page shows the text
@@ -36,8 +37,16 @@ def make_setup(pair: Pair) -> dict:
 
 
 def create_session(api_key: str, pair: Pair) -> dict:
-    """Return what the browser needs to connect."""
-    setup = make_setup(pair)
+    """Return what the browser needs to connect.
+
+    A connection translates into one language only, so a conversation needs one for each direction.
+    """
+    links = [{"token": _create_token(api_key, setup), "setup": setup, "spoken": p.spoken, "target": p.target}
+             for p in pair.directions for setup in [make_setup(p, pair.both)]]
+    return {"url": SOCKET_URL, "links": links, "maxMinutes": MAX_MINUTES}
+
+
+def _create_token(api_key: str, setup: dict) -> str:
     expires = (datetime.now(UTC) + timedelta(minutes=MAX_MINUTES + 10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         response = httpx.post(TOKEN_URL, headers={"x-goog-api-key": api_key}, timeout=20, json={
@@ -53,14 +62,12 @@ def create_session(api_key: str, pair: Pair) -> dict:
     if response.status_code in (400, 401, 403):
         raise AppError("Gemini refused the request. Check GEMINI_API_KEY in the app's secrets.")
     try:
-        token = response.raise_for_status().json()["name"]
+        return response.raise_for_status().json()["name"]
     except (httpx.HTTPError, ValueError, KeyError):
         raise AppError("Gemini couldn't start a session. Please try again in a minute.") from None
-    return {"url": SOCKET_URL, "token": token, "setup": setup, "maxMinutes": MAX_MINUTES,
-            "spoken": pair.spoken, "target": pair.target}
 
 
-def to_segments(rows) -> list[Segment]:
+def to_segments(rows, pair: Pair) -> list[Segment]:
     """Check and convert the rows sent by the browser."""
     segments: list[Segment] = []
     for row in rows[:MAX_ROWS] if isinstance(rows, list) else []:
@@ -70,7 +77,11 @@ def to_segments(rows) -> list[Segment]:
         if text or translation:
             start = _seconds(row.get("start"))
             end = max(start, _seconds(row.get("end")))
-            segments.append(Segment(len(segments), start, end, text or "[unclear]", translation))
+            text = text or "[unclear]"
+            swapped = pair.both and row.get("spoken") == pair.target
+            if swapped:
+                text, translation = translation, text
+            segments.append(Segment(len(segments), start, end, text, translation, swapped))
     return segments
 
 

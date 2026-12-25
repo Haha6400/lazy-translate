@@ -17,13 +17,14 @@ def clock(seconds: float) -> str:
 
 
 def text_of(segment: Segment, part: str) -> str:
-    """`part` is "text" (what was said) or "translation"."""
+    """`part` is "text" (what was said, except in a swapped line) or "translation"."""
     return getattr(segment, part) or NOT_TRANSLATED
 
 
 def to_txt(segments: list[Segment], parts: tuple[str, ...]) -> str:
     return "\n\n".join(
-        f"[{clock(s.start)}] " + "\n".join(text_of(s, part) for part in parts)
+        # What was said comes first
+        f"[{clock(s.start)}] " + "\n".join(text_of(s, part) for part in (parts[::-1] if s.swapped else parts))
         for s in segments
     ) + "\n"
 

@@ -9,6 +9,9 @@ class Segment:
     end: float
     text: str  # what was said
     translation: str = ""  # empty until translated
+    # In a conversation, `text` and `translation` always hold the same language each, so that
+    # everyone can read one column. True means `translation` was said and `text` is its translation.
+    swapped: bool = False
 
 
 @dataclass

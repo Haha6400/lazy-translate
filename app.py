@@ -13,7 +13,7 @@ from core import live, storage
 from core.audio import prepare
 from core.export import clock, text_of, to_srt, to_txt
 from core.groq_api import make_client
-from core.languages import NAMES, TARGETS, Pair
+from core.languages import CONVERSATION, NAMES, TARGETS, Pair
 from core.models import AppError, Segment
 from core.transcribe import join_sentences, transcribe
 from core.translate import translate
@@ -63,7 +63,7 @@ class Job:
 
     @property
     def untranslated(self) -> int:
-        return sum(not s.translation for s in self.segments)
+        return sum(not (s.text and s.translation) for s in self.segments)
 
     @property
     def done(self) -> bool:
@@ -176,9 +176,14 @@ def plain(text: str) -> str:
 
 
 def show_side_by_side(segments: list[Segment], pair: Pair, pending: str = "") -> None:
+    def cell(s: Segment, part: str) -> str:
+        text = plain(getattr(s, part) or pending or text_of(s, part))
+        said = pair.both and part == ("translation" if s.swapped else "text")
+        return f"**{text}**" if said else text  # in a conversation, show which language was spoken
+
     st.table([
-        {"Time": plain(clock(s.start)), NAMES[pair.spoken]: plain(s.text),
-         NAMES[pair.target]: plain(s.translation or pending or text_of(s, "translation"))}
+        {"Time": plain(clock(s.start)), NAMES[pair.spoken]: cell(s, "text"),
+         NAMES[pair.target]: cell(s, "translation")}
         for s in segments
     ], hide_index=True)
 
@@ -251,6 +256,8 @@ def show_picker(running: bool) -> None:
 
 def pick(source: str) -> None:
     st.session_state.source = source
+    if source != "live" and st.session_state.get("spoken") == "both":
+        st.session_state.spoken = CONVERSATION.spoken  # conversations are only for real time
 
 
 def choose_audio(running: bool):
@@ -282,9 +289,14 @@ def choose_audio(running: bool):
 
 
 def choose_languages(disabled: bool) -> Pair:
+    live_only = {"both": f"{NAMES[CONVERSATION.spoken]} ↔ {NAMES[CONVERSATION.target]}"}
+    names = NAMES | (live_only if st.session_state.source == "live" else {})
     with st.container(horizontal=True, key="languages"):
-        spoken = st.segmented_control("From", list(TARGETS), format_func=NAMES.get, default="en",
+        spoken = st.segmented_control("From", list(names), format_func=names.get, default="en",
                                       required=True, key="spoken", disabled=disabled)
+        if spoken == "both":
+            st.caption("For a conversation: Vietnamese is translated into Japanese, and Japanese into Vietnamese.")
+            return CONVERSATION
         # One control per spoken language, because the choices differ.
         target = st.segmented_control("To", TARGETS[spoken], format_func=NAMES.get, required=True,
                                       default=TARGETS[spoken][0], key=f"target-{spoken}",
@@ -306,7 +318,7 @@ def live_started() -> None:
 
 def live_done() -> None:
     result = st.session_state.live.done or {}
-    segments = live.to_segments(result.get("rows"))
+    segments = live.to_segments(result.get("rows"), st.session_state.live_pair)
     if segments:
         st.session_state.live_job = Job(st.session_state.live_pair, segments=segments)
     st.session_state.live_session = None
