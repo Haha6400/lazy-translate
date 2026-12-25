@@ -7,7 +7,7 @@ A personal web app: upload an English `.m4a` recording or record in the browser,
 **In the first version**
 - Upload one `.m4a` file, up to 200 MB and 2 hours
 - Or record in the browser, best for up to about 20 minutes
-- Or translate live while speaking, up to 2 hours, including a conversation in Vietnamese and Japanese
+- Or translate live while speaking, up to 2 hours
 - Transcript with timestamps, from English, Japanese or Vietnamese
 - Translation: English → Vietnamese, Japanese → Vietnamese or English, Vietnamese → Japanese
 - Each translated line stays next to the line it came from
@@ -128,12 +128,6 @@ class Segment:
 - **Start** asks Python for a token that only works for the chosen languages. The API key never reaches the browser.
 - The browser sends 16 kHz audio to Gemini and shows both languages as they arrive. It reconnects by itself, because Gemini closes connections after about 10 minutes.
 - The two languages arrive as separate streams. Sentences are paired by length and timing, and one sentence can match two or three. The newest ones stay open until the translation has caught up.
-- **Vietnamese ↔ Japanese** is for a conversation. Gemini translates into one language per connection and stays silent when it hears that language, so the browser sends the microphone to two connections, one for each direction. This uses twice as much of Gemini's quota.
-- Each connection hears both languages. The letters show which language a piece of text is in, because Gemini's own label is often late when the speaker changes.
-- Unclear speech and foreign words are often labelled as another language, such as English. They are kept with whoever is speaking, or where they were translated.
-- Gemini often mishears Japanese spoken with a strong Vietnamese accent. In a test with a computer voice, Groq's Whisper (the **Record** tab) understood it better.
-- Gemini sometimes echoes speech that is already in the target language. A sentence that repeats what was just heard may be dropped when pairing. Telling Gemini about the two speakers made it echo more, so the instruction doesn't mention them.
-- In a conversation, each language keeps its own column, and what was said is bold.
 - After **Stop**, the browser sends silence for a few seconds, because Gemini only finishes translating while audio is arriving.
 - On **Stop**, the rows go back to Python and use the same view, downloads and saving as other results. Missing translations can be filled in through Groq.
 

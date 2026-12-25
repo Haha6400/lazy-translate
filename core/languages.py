@@ -16,20 +16,9 @@ _SENTENCE_END = re.compile(r"[.!?…。！？][\"'”’」』）)]*$")
 class Pair:
     spoken: str = "en"
     target: str = "vi"
-    both: bool = False  # a conversation: either language may be spoken
 
     def __str__(self) -> str:
-        return f"{NAMES[self.spoken]} {'↔' if self.both else '→'} {NAMES[self.target]}"
-
-    @property
-    def directions(self) -> "list[Pair]":
-        """What has to be translated into what."""
-        if not self.both:
-            return [self]
-        return [Pair(self.spoken, self.target), Pair(self.target, self.spoken)]
-
-
-CONVERSATION = Pair("vi", "ja", both=True)
+        return f"{NAMES[self.spoken]} → {NAMES[self.target]}"
 
 
 def tokens(text: str) -> list[str]:

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = readFileSync(new URL("../components/live.js", import.meta.url));
-const { Transcript, splitLanguages } = await import(`data:text/javascript;base64,${source.toString("base64")}`);
+const { Transcript } = await import(`data:text/javascript;base64,${source.toString("base64")}`);
 
 test("a late translation stays with its own sentence", () => {
   const t = new Transcript();
@@ -124,113 +124,4 @@ test("a real vi-ja session stays paired while the translation falls further behi
   assert.match(row("email"), /メール/u);
   assert.match(row("lắng nghe"), /ご清聴/u);
   assert.ok(t.rows.every((r) => r.text && r.translation));
-});
-
-// A conversation: each direction has its own connection, and both hear everything.
-function replay(name) {
-  const rows = ["vi-ja", "ja-vi"].flatMap((pair) => {
-    const t = new Transcript(pair, true);
-    let before = 0;
-    for (const [time, part, text, language] of sessions[`${name} ${pair}`]) {
-      for (let tick = before + 0.25; tick < time; tick += 0.25) t.settle(tick);
-      before = time;
-      if (part === "text") t.hear(text, language, time);
-      else t.add(part, text, time);
-    }
-    t.close();
-    return t.rows.map((row) => ({ ...row, spoken: pair.slice(0, 2) }));
-  });
-  return rows.sort((a, b) => a.start - b.start);
-}
-
-for (const name of ["conversation", "conversation-with-echoes"]) {
-  test(`a real ${name} is translated in both directions`, () => {
-    const rows = replay(name);
-    assert.equal(rows.map((r) => r.spoken).join(" ").replace(/(\w+)( \1)+/g, "$1"), "ja vi ja vi ja vi ja vi ja");
-    for (const { spoken, text, translation } of rows) {
-      const japanese = /[ぁ-ヿ一-鿿]/u;
-      assert.ok(text && translation);
-      assert.equal(japanese.test(text), spoken === "ja", text);
-      assert.equal(japanese.test(translation), spoken === "vi", translation);
-    }
-    const row = (words) => rows.find((r) => r.text.includes(words))?.translation ?? "";
-    // Not an echo, though ありがとうございます was said just before.
-    if (name === "conversation") assert.match(row("em cảm ơn anh"), /^はい、ありがとうございます。/u);
-    assert.match(row("Khi nào"), /^いつ始まりますか？$/u);
-    assert.match(row("来月の10日"), /10 tháng sau/u);
-    assert.match(row("ngân sách"), /予算はいくら/u);
-    assert.match(row("通訳"), /phiên dịch/u);
-    assert.match(row("Cảm ơn anh, hẹn"), /また来週お会いしましょう。$/u); // the reply isn't added
-  });
-}
-
-test("mixed speech is split by its letters, and by Gemini's label where they don't tell", () => {
-  assert.deepEqual(splitLanguages(" nào?", "ja"), [["vi", " nào?"]]); // the label is late
-  assert.deepEqual(splitLanguages(" Vâng, はい 。", "vi"), [["vi", " Vâng, "], ["ja", "はい 。"]]);
-  assert.deepEqual(splitLanguages("新しい Google Cloud の", "ja"), [["ja", "新しい Google Cloud の"]]);
-  assert.deepEqual(splitLanguages(" 302. Em", "vi"), [["vi", " 302. Em"]]);
-});
-
-test("an echo alone makes no row, but speech without a translation is kept", () => {
-  const t = new Transcript("vi-ja", true);
-  t.hear("明日の会議は何時に始まりますか？", "ja", 1);
-  t.add("translation", "明日の会議は何時に始まりますか？", 2);
-  assert.deepEqual(t.pending, []);
-  t.settle(13);
-  assert.deepEqual(t.rows, []);
-  t.hear("Chín giờ sáng.", "vi", 14);
-  assert.deepEqual(t.pending, [{ start: 14, text: "Chín giờ sáng.", translation: "" }]);
-  t.close();
-  assert.deepEqual(t.rows, [{ start: 14, end: 14, text: "Chín giờ sáng.", translation: "" }]);
-});
-
-test("spaces at the end of a message don't remove the next Japanese letter", () => {
-  const t = new Transcript("ja-vi");
-  t.add("text", "これは Google ", 1);
-  t.add("text", "の 話です。", 1);
-  t.close();
-  assert.match(t.rows[0].text, /Google ?の話です。$/u);
-});
-
-test("turns are shown on their own rows before they are finished", () => {
-  const t = new Transcript("vi-ja", true);
-  t.hear(" Em tên là Mai.", "vi", 1);
-  t.add("translation", "私の名前はマイです。", 2);
-  t.hear("わかりました。", "ja", 2.5);
-  t.hear(" Có phòng nào rẻ", "vi", 3.5);
-  assert.deepEqual(t.rows, []);
-  assert.deepEqual(t.pending.map((r) => [r.start, r.text, r.translation]), [
-    [1, "Em tên là Mai.", "私の名前はマイです。"], [3.5, "Có phòng nào rẻ", ""]]);
-});
-
-test("unclear speech that Gemini labels as another language keeps its text", () => {
-  // Recorded: Japanese with a strong Vietnamese accent, labelled as English.
-  const vi = new Transcript("vi-ja", true), ja = new Transcript("ja-vi", true);
-  for (const t of [vi, ja]) for (const [time, text] of [[25, " Kim"], [26, " Chita"]]) t.hear(text, "en", time);
-  vi.add("translation", "キム・チタ。", 27);
-  for (const t of [vi, ja]) { for (let time = 27; time < 40; time += 0.25) t.settle(time); t.close(); }
-  assert.deepEqual(vi.rows.map((r) => [r.start, r.text, r.translation]), [[25, "Kim Chita", "キム・チタ。"]]);
-  assert.deepEqual(ja.rows, []); // shown once, where it was translated
-});
-
-test("unclear speech is kept in the direction that translated it", () => {
-  const t = new Transcript("ja-vi", true);
-  t.hear(" Kara kimasta.", "en", 1);
-  t.add("translation", " Kara Kimasta.", 2);
-  t.close();
-  assert.deepEqual(t.rows.map((r) => [r.text, r.translation]), [["Kara kimasta.", "Kara Kimasta."]]);
-});
-
-test("foreign words belong to whoever is speaking", () => {
-  const vi = new Transcript("vi-ja", true), ja = new Transcript("ja-vi", true);
-  for (const t of [vi, ja]) {
-    t.hear(" Google", "en", 1); // at the start of a sentence
-    t.hear("の会議です。", "ja", 2);
-    t.hear(" Em gửi", "vi", 8);
-    t.hear(" file PowerPoint", "en", 9); // in the middle
-    t.hear(" cho anh.", "vi", 10);
-    t.close();
-  }
-  assert.deepEqual(vi.rows.map((r) => r.text), ["Em gửi file PowerPoint cho anh."]);
-  assert.deepEqual(ja.rows.map((r) => r.text), ["Googleの会議です。"]);
 });

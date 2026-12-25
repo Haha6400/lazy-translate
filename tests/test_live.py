@@ -2,7 +2,7 @@ import httpx
 import pytest
 
 from core import live
-from core.languages import CONVERSATION, Pair
+from core.languages import Pair
 from core.models import AppError, Segment
 
 
@@ -21,12 +21,11 @@ def reply(monkeypatch, status=200, body=None, error=None):
 def test_browser_gets_a_locked_token_but_not_the_key(monkeypatch):
     sent = reply(monkeypatch, body={"name": "auth_tokens/abc"})
     session = live.create_session("secret-key", Pair("ja", "vi"))
-    link, = session["links"]
-    assert link["token"] == "auth_tokens/abc"
+    assert session["token"] == "auth_tokens/abc"
     assert "secret-key" not in str(session) and "secret-key" not in sent["url"]
-    assert sent["json"]["bidiGenerateContentSetup"] == link["setup"]
-    assert "Vietnamese" in str(link["setup"]["systemInstruction"])
-    assert link["setup"]["generationConfig"]["translationConfig"]["targetLanguageCode"] == "vi"
+    assert sent["json"]["bidiGenerateContentSetup"] == session["setup"]
+    assert "Vietnamese" in str(session["setup"]["systemInstruction"])
+    assert session["setup"]["generationConfig"]["translationConfig"]["targetLanguageCode"] == "vi"
 
 
 @pytest.mark.parametrize("status, message", [
@@ -50,26 +49,7 @@ def test_rows_from_the_browser_are_checked():
         {"start": float("nan"), "end": "x", "text": "Odd", "translation": None},
         {"text": " ", "translation": ""}, "junk", None,
     ]
-    assert live.to_segments(rows, Pair()) == [
+    assert live.to_segments(rows) == [
         Segment(0, 1, 2.5, "Hi.", "Chào."), Segment(1, 5, 5, "[unclear]", "Tạm biệt."),
         Segment(2, 0, 0, "Odd", "")]
-    assert live.to_segments(None, Pair()) == live.to_segments({"a": 1}, Pair()) == []
-
-
-def test_conversation_uses_one_connection_per_direction(monkeypatch):
-    reply(monkeypatch, body={"name": "auth_tokens/abc"})
-    links = live.create_session("key", CONVERSATION)["links"]
-    assert [(link["spoken"], link["target"]) for link in links] == [("vi", "ja"), ("ja", "vi")]
-    for link in links:
-        assert link["setup"]["generationConfig"]["translationConfig"] == {
-            "targetLanguageCode": link["target"], "echoTargetLanguage": False}
-        assert set(link["setup"]["inputAudioTranscription"]["languageCodes"]) == {"vi", "ja"}
-
-
-def test_conversation_keeps_each_language_in_its_column():
-    rows = [{"start": 0, "end": 1, "text": "Chào anh.", "translation": "こんにちは。", "spoken": "vi"},
-            {"start": 2, "end": 3, "text": "はい。", "translation": "Vâng.", "spoken": "ja"},
-            {"start": 4, "end": 5, "text": "そうです。", "translation": "", "spoken": "ja"}]
-    assert live.to_segments(rows, CONVERSATION) == [
-        Segment(0, 0, 1, "Chào anh.", "こんにちは。"), Segment(1, 2, 3, "Vâng.", "はい。", swapped=True),
-        Segment(2, 4, 5, "", "そうです。", swapped=True)]
+    assert live.to_segments(None) == live.to_segments({"a": 1}) == []

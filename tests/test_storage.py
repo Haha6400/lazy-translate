@@ -7,7 +7,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 from core import storage
-from core.languages import CONVERSATION, Pair
+from core.languages import Pair
 from core.models import AppError, Segment
 
 URL = os.environ.get("TEST_DATABASE_URL")
@@ -17,15 +17,15 @@ ME, OTHER = "test|me", "test|other"
 @pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL is not set")
 def test_save_list_load_replace_delete():
     id = str(uuid.uuid4())
-    segments = [Segment(0, 0, 1.5, "It's \"fine\"; $5", "Ổn mà"), Segment(1, 1.5, 90, "Bye", swapped=True)]
+    segments = [Segment(0, 0, 1.5, "It's \"fine\"; $5", "Ổn mà"), Segment(1, 1.5, 90, "Bye")]
     try:
         storage.save(URL, ME, id, "Cuộc họp", segments, Pair())
         assert storage.load(URL, ME, id) == segments
         segments[1].translation = "Tạm biệt"
-        storage.save(URL, ME, id, "Cuộc họp 2", segments, CONVERSATION)
+        storage.save(URL, ME, id, "Cuộc họp 2", segments, Pair("ja", "en"))
         assert storage.load(URL, ME, id) == segments
         saved = [s for s in storage.list_saved(URL, ME) if s.id == id]
-        assert [(s.name, s.duration, s.pair) for s in saved] == [("Cuộc họp 2", 90, CONVERSATION)]
+        assert [(s.name, s.duration, s.pair) for s in saved] == [("Cuộc họp 2", 90, Pair("ja", "en"))]
     finally:
         storage.delete(URL, ME, id)
     with pytest.raises(AppError, match="deleted"):
